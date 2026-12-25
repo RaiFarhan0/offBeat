@@ -28,7 +28,7 @@ void main() {
     await tester.pumpWidget(const OffbeatApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('offbeat'), findsOneWidget);
+    expect(find.text('offBeat'), findsOneWidget);
     await tester.tap(find.text('Skip'));
     await tester.pumpAndSettle();
 
@@ -62,7 +62,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings & Sync'), findsOneWidget);
     expect(find.text('Cross-Device Sync'), findsOneWidget);
-    expect(find.text('Offbeat Wrapped Stats'), findsNothing);
+    expect(find.text('offBeat Wrapped Stats'), findsNothing);
     expect(find.text('ACCOUNT & SYNC'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Offline Storage & Quality'),

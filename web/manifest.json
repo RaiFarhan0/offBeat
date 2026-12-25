@@ -1,11 +1,11 @@
 {
-    "name": "Offbeat",
-    "short_name": "Offbeat",
+    "name": "offBeat",
+    "short_name": "offBeat",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#F2F1EE",
     "theme_color": "#111111",
-    "description": "Offbeat — Lightweight cross-platform music player with playlists, lyrics, DSP, stats, and cloud sync.",
+    "description": "offBeat — Lightweight cross-platform music player with playlists, lyrics, DSP, stats, and cloud sync.",
     "orientation": "any",
     "prefer_related_applications": false,
     "icons": [

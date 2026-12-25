@@ -27,6 +27,7 @@ class LocalStorageService {
   static const _kAutoRadio = 'offbeat_auto_radio';
   static const _kSponsorBlock = 'offbeat_sponsorblock';
   static const _kDarkMode = 'offbeat_dark_mode';
+  static const _kThemeMode = 'offbeat_theme_mode';
   static const _kDynamicAccent = 'offbeat_dynamic_accent';
   static const _kPlaybackSpeed = 'offbeat_playback_speed';
   static const _kNormalization = 'offbeat_normalization';
@@ -171,6 +172,11 @@ class LocalStorageService {
       (await _prefs).getBool(_kDarkMode) ?? false;
   Future<void> saveDarkMode(bool value) async =>
       (await _prefs).setBool(_kDarkMode, value);
+
+  Future<String> loadThemeMode() async =>
+      (await _prefs).getString(_kThemeMode) ?? 'system';
+  Future<void> saveThemeMode(String value) async =>
+      (await _prefs).setString(_kThemeMode, value);
 
   Future<bool> loadDynamicAccent() async =>
       (await _prefs).getBool(_kDynamicAccent) ?? true;

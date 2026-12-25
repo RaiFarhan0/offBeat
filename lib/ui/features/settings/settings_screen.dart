@@ -742,16 +742,44 @@ class SettingsScreen extends StatelessWidget {
                   style: TextStyle(color: p.mutedInk, fontSize: 11.5),
                 ),
               ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                value: library.isDarkMode,
-                onChanged: (v) async {
-                  await library.setDarkMode(v);
-                  player.syncThemeToWidget();
-                },
-                title: Text(
-                  'Dark Studio Theme',
-                  style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w600),
+              const SizedBox(height: 8),
+              Text(
+                'Appearance',
+                style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Matches your phone or laptop theme when set to System',
+                style: TextStyle(color: p.mutedInk, fontSize: 11.5),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<ThemeMode>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment<ThemeMode>(
+                      value: ThemeMode.system,
+                      label: Text('System', style: TextStyle(fontSize: 12)),
+                      icon: Icon(Icons.brightness_auto_rounded, size: 16),
+                    ),
+                    ButtonSegment<ThemeMode>(
+                      value: ThemeMode.light,
+                      label: Text('Light', style: TextStyle(fontSize: 12)),
+                      icon: Icon(Icons.light_mode_rounded, size: 16),
+                    ),
+                    ButtonSegment<ThemeMode>(
+                      value: ThemeMode.dark,
+                      label: Text('Dark', style: TextStyle(fontSize: 12)),
+                      icon: Icon(Icons.dark_mode_rounded, size: 16),
+                    ),
+                  ],
+                  selected: {library.themeMode},
+                  onSelectionChanged: (selection) async {
+                    if (selection.isEmpty) return;
+                    await library.setThemeMode(selection.first);
+                    player.syncThemeToWidget();
+                  },
                 ),
               ),
             ],
@@ -920,7 +948,7 @@ class SettingsScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Paste your Discord Gateway authorization token to show live "Listening to Offbeat" status on Discord.',
+                'Paste your Discord Gateway authorization token to show live "Listening to offBeat" status on Discord.',
                 style: TextStyle(color: p.mutedInk, fontSize: 12),
               ),
               const SizedBox(height: 10),
@@ -1056,7 +1084,7 @@ class SettingsScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Pick an Offbeat backup .json file or paste exported JSON below.',
+                'Pick an offBeat backup .json file or paste exported JSON below.',
                 style: TextStyle(color: p.mutedInk, fontSize: 12),
               ),
               const SizedBox(height: 10),
@@ -1163,7 +1191,7 @@ class SettingsScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Open open.spotify.com in your browser, copy your `sp_dc` cookie (DevTools -> Application -> Cookies), or restore an Offbeat JSON backup from your phone.',
+                'Open open.spotify.com in your browser, copy your `sp_dc` cookie (DevTools -> Application -> Cookies), or restore an offBeat JSON backup from your phone.',
                 style: TextStyle(color: p.mutedInk, fontSize: 12),
               ),
               const SizedBox(height: 8),
@@ -1466,7 +1494,7 @@ class SettingsScreen extends StatelessWidget {
         return AlertDialog(
           backgroundColor: p.canvas,
           title: Text(
-            'Offbeat Cloud Sync (Supabase Free)',
+            'offBeat Cloud Sync (Supabase Free)',
             style: TextStyle(color: p.ink, fontWeight: FontWeight.w800),
           ),
           content: SingleChildScrollView(

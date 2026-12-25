@@ -100,7 +100,7 @@ class OffbeatAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandle
       id: track.id,
       title: track.title,
       artist: track.artist,
-      album: track.album.isNotEmpty ? track.album : 'Offbeat',
+      album: track.album.isNotEmpty ? track.album : 'offBeat',
       duration: dur,
       artUri: (art != null && art.startsWith('http')) ? Uri.tryParse(art) : null,
     );

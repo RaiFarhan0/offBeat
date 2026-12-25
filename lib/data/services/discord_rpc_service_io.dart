@@ -162,8 +162,8 @@ class DiscordRpcService {
         'intents': 0,
         'properties': {
           'os': Platform.operatingSystem,
-          'browser': 'Offbeat',
-          'device': 'Offbeat',
+          'browser': 'offBeat',
+          'device': 'offBeat',
         },
         'compress': false,
       },
@@ -200,7 +200,7 @@ class DiscordRpcService {
         'since': nowMs,
         'activities': [
           {
-            'name': 'Offbeat Music',
+            'name': 'offBeat Music',
             'type': 2, // Listening
             'details': track.title,
             'state': track.artist,

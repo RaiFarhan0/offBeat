@@ -37,7 +37,7 @@ class ShareCardHelper {
           }
           if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
             final savedPath = await FilePicker.platform.saveFile(
-              dialogTitle: 'Save Offbeat Share Card',
+              dialogTitle: 'Save offBeat Share Card',
               fileName: fileName,
               type: FileType.custom,
               allowedExtensions: const ['png'],

@@ -100,7 +100,7 @@ class _StatsScreenState extends State<StatsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'OFFBEAT WRAPPED',
+                                  'offBeat WRAPPED',
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w700,
@@ -125,7 +125,7 @@ class _StatsScreenState extends State<StatsScreen> {
                         Row(
                           children: [
                             _StatsPillButton(
-                              label: 'Offbeat History',
+                              label: 'offBeat History',
                               selected: !_showSpotifyTop,
                               onTap: () => setState(() => _showSpotifyTop = false),
                             ),

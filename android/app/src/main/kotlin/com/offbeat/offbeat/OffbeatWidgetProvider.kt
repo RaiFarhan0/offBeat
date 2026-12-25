@@ -148,7 +148,7 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
     )
 
     private fun readState(context: Context, widgetData: SharedPreferences): WidgetState {
-        val title = widgetData.getString("track_title", null)?.takeIf { it.isNotBlank() } ?: "Offbeat"
+        val title = widgetData.getString("track_title", null)?.takeIf { it.isNotBlank() } ?: "offBeat"
         val artist = widgetData.getString("track_artist", null)?.takeIf { it.isNotBlank() } ?: "Tap to play music"
         val isPlaying = (widgetData.all["is_playing"] as? Boolean) ?: false
         val isLiked = (widgetData.all["is_liked"] as? Boolean) ?: false

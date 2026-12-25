@@ -30,7 +30,7 @@ Future<void> main() async {
         builder: () => OffbeatAudioHandler(),
         config: const AudioServiceConfig(
           androidNotificationChannelId: 'com.offbeat.offbeat.channel.audio',
-          androidNotificationChannelName: 'Offbeat Playback',
+          androidNotificationChannelName: 'offBeat Playback',
           androidNotificationOngoing: true,
           androidShowNotificationBadge: true,
           androidNotificationIcon: 'mipmap/ic_launcher',
@@ -98,12 +98,21 @@ class _OffbeatAppState extends State<OffbeatApp> with WidgetsBindingObserver {
     final dynamicAccent = _library.dynamicAccentEnabled
         ? _player.dynamicAccentColor
         : null;
-    final themeChanged = _cachedIsDark != _library.isDarkMode ||
+    final themeChanged = _cachedThemeMode != _library.themeMode ||
+        _cachedIsDark != _library.isDarkMode ||
         _cachedDynamicAccent != dynamicAccent;
     final routeChanged = _cachedInitialized != _library.isInitialized ||
         _cachedOnboardingDone != _library.onboardingDone;
     if ((themeChanged || routeChanged) && mounted) {
       setState(() {});
+    }
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    if (_library.themeMode == ThemeMode.system && mounted) {
+      setState(() {});
+      _player.syncThemeToWidget();
     }
   }
 
@@ -143,25 +152,36 @@ class _OffbeatAppState extends State<OffbeatApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  ThemeMode? _cachedThemeMode;
   bool? _cachedIsDark;
   Color? _cachedDynamicAccent;
-  ThemeData? _cachedTheme;
+  ThemeData? _cachedLightTheme;
+  ThemeData? _cachedDarkTheme;
+  Color? _cachedLightAccent;
+  Color? _cachedDarkAccent;
   bool? _cachedInitialized;
   bool? _cachedOnboardingDone;
   Widget? _cachedHome;
 
   ThemeData _resolveTheme(bool isDark, Color? dynamicAccent) {
-    if (_cachedTheme == null ||
-        _cachedIsDark != isDark ||
-        _cachedDynamicAccent != dynamicAccent) {
-      _cachedIsDark = isDark;
-      _cachedDynamicAccent = dynamicAccent;
-      _cachedTheme = OffbeatTheme.buildTheme(
-        isDark: isDark,
+    if (isDark) {
+      if (_cachedDarkTheme == null || _cachedDarkAccent != dynamicAccent) {
+        _cachedDarkAccent = dynamicAccent;
+        _cachedDarkTheme = OffbeatTheme.buildTheme(
+          isDark: true,
+          dynamicAccent: dynamicAccent,
+        );
+      }
+      return _cachedDarkTheme!;
+    }
+    if (_cachedLightTheme == null || _cachedLightAccent != dynamicAccent) {
+      _cachedLightAccent = dynamicAccent;
+      _cachedLightTheme = OffbeatTheme.buildTheme(
+        isDark: false,
         dynamicAccent: dynamicAccent,
       );
     }
-    return _cachedTheme!;
+    return _cachedLightTheme!;
   }
 
   Widget _resolveHome() {
@@ -204,10 +224,15 @@ class _OffbeatAppState extends State<OffbeatApp> with WidgetsBindingObserver {
     final dynamicAccent = _library.dynamicAccentEnabled
         ? _player.dynamicAccentColor
         : null;
+    _cachedThemeMode = _library.themeMode;
+    _cachedIsDark = _library.isDarkMode;
+    _cachedDynamicAccent = dynamicAccent;
     final app = MaterialApp(
-      title: 'Offbeat',
+      title: 'offBeat',
       debugShowCheckedModeBanner: false,
-      theme: _resolveTheme(_library.isDarkMode, dynamicAccent),
+      themeMode: _library.themeMode,
+      theme: _resolveTheme(false, dynamicAccent),
+      darkTheme: _resolveTheme(true, dynamicAccent),
       themeAnimationDuration: OffbeatMotion.transition,
       themeAnimationCurve: OffbeatMotion.curve,
       home: _resolveHome(),

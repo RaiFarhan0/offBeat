@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show ThemeMode;
 
 import '../../data/services/cloud_sync_service.dart';
 import '../../data/services/lastfm_service.dart';
@@ -62,8 +63,15 @@ class LibraryViewModel extends ChangeNotifier {
   bool _onboardingDone = false;
   bool get onboardingDone => _onboardingDone;
 
-  bool _isDarkMode = false;
-  bool get isDarkMode => _isDarkMode;
+  ThemeMode _themeMode = ThemeMode.system;
+  ThemeMode get themeMode => _themeMode;
+
+  bool get isDarkMode => switch (_themeMode) {
+        ThemeMode.dark => true,
+        ThemeMode.light => false,
+        ThemeMode.system =>
+          PlatformDispatcher.instance.platformBrightness == Brightness.dark,
+      };
 
   bool _offlineMode = false;
   bool get offlineMode => _offlineMode;
@@ -367,7 +375,12 @@ class LibraryViewModel extends ChangeNotifier {
 
   Future<void> initialize() async {
     _onboardingDone = await _storage.isOnboardingDone();
-    _isDarkMode = await _storage.loadDarkMode();
+    final savedThemeMode = await _storage.loadThemeMode();
+    _themeMode = switch (savedThemeMode) {
+      'dark' => ThemeMode.dark,
+      'light' => ThemeMode.light,
+      _ => ThemeMode.system,
+    };
     _offlineMode = await _storage.loadOfflineMode();
     _wifiOnly = await _storage.loadWifiOnly();
     _autoRadio = await _storage.loadAutoRadio();
@@ -577,11 +590,22 @@ class LibraryViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setDarkMode(bool value) async {
-    _isDarkMode = value;
-    await _storage.saveDarkMode(value);
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _themeMode = mode;
+    final raw = switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+    await _storage.saveThemeMode(raw);
+    if (mode != ThemeMode.system) {
+      await _storage.saveDarkMode(mode == ThemeMode.dark);
+    }
     notifyListeners();
   }
+
+  Future<void> setDarkMode(bool value) =>
+      setThemeMode(value ? ThemeMode.dark : ThemeMode.light);
 
   Future<void> setOfflineMode(bool value) async {
     _offlineMode = value;
@@ -2190,7 +2214,7 @@ class LibraryViewModel extends ChangeNotifier {
     required String email,
     required String password,
   }) async {
-    _setBusy(true, 'Connecting Offbeat Cloud account...');
+    _setBusy(true, 'Connecting offBeat Cloud account...');
     try {
       final signedEmail = await _cloudSync.signInOrSignUp(
         email: email,

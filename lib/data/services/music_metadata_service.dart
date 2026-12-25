@@ -282,7 +282,7 @@ class MusicMetadataService {
         }
       }
     } catch (_) {}
-    return 'Explore top songs, albums, and related artists on Offbeat.';
+    return 'Explore top songs, albums, and related artists on offBeat.';
   }
 
   void dispose() => _client.close();

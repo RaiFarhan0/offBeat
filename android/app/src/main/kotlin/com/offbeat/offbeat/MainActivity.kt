@@ -116,7 +116,7 @@ class MainActivity : AudioServiceActivity() {
                             }
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        startActivity(Intent.createChooser(shareIntent, "Share via Offbeat"))
+                        startActivity(Intent.createChooser(shareIntent, "Share via offBeat"))
                         result.success(true)
                     } catch (t: Throwable) {
                         result.error("SHARE_ERR", t.message, null)
@@ -128,7 +128,7 @@ class MainActivity : AudioServiceActivity() {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, text)
                     }
-                    startActivity(Intent.createChooser(intent, "Share via Offbeat"))
+                    startActivity(Intent.createChooser(intent, "Share via offBeat"))
                     result.success(true)
                 }
                 else -> result.notImplemented()
