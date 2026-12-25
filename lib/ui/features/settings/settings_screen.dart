@@ -483,8 +483,11 @@ class SettingsScreen extends StatelessWidget {
               ],
               if (library.downloadTasks.isNotEmpty) ...[
                 Divider(color: p.border),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 2,
                   children: [
                     Text(
                       'Download Queue (${library.downloadTasks.length})',
@@ -494,23 +497,39 @@ class SettingsScreen extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
+                    Wrap(
+                      spacing: 2,
+                      runSpacing: 2,
                       children: [
                         if (activeTasks.isNotEmpty)
                           TextButton(
                             onPressed: library.cancelBatchDownloads,
-                            child: const Text('Stop Batch'),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Stop Batch', style: TextStyle(fontSize: 12)),
                           ),
                         if (library.downloadTasks
                             .any((t) => t.status == DownloadStatus.failed))
                           TextButton(
                             onPressed: library.retryAllFailedDownloads,
-                            child: const Text('Retry Failed'),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Retry Failed', style: TextStyle(fontSize: 12)),
                           ),
                         TextButton(
                           onPressed: library.clearCompletedDownloads,
-                          child: const Text('Clear Done'),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('Clear Done', style: TextStyle(fontSize: 12)),
                         ),
                       ],
                     ),

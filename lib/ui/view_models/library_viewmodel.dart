@@ -1964,19 +1964,28 @@ class LibraryViewModel extends ChangeNotifier {
         // Try the primary match first; only search alternatives if it fails (avoids YT throttling).
         final primaryOk = await tryVideoId(primaryVideoId);
         if (!primaryOk && !_batchDownloadCancelled) {
-          try {
-            final alts = await _youtube.searchCandidates(
-              '${track.title} ${track.artist}',
-              expectedTitle: track.title,
-              expectedArtist: track.artist,
-              expectedDurationSeconds: track.durationSeconds,
-              limit: 3,
-            );
-            for (final alt in alts) {
-              if (alt.videoId == primaryVideoId) continue;
-              if (await tryVideoId(alt.videoId)) break;
-            }
-          } catch (_) {}
+          final triedIds = <String>{primaryVideoId};
+          final fallbackQueries = <String>[
+            '${track.title} ${track.artist}',
+            '${track.title} ${track.artist} audio',
+          ];
+          for (final query in fallbackQueries) {
+            if (winningStream != null || _batchDownloadCancelled) break;
+            try {
+              final alts = await _youtube.searchCandidates(
+                query,
+                expectedTitle: track.title,
+                expectedArtist: track.artist,
+                expectedDurationSeconds: track.durationSeconds,
+                limit: 6,
+              );
+              for (final alt in alts) {
+                if (_batchDownloadCancelled) break;
+                if (!triedIds.add(alt.videoId)) continue;
+                if (await tryVideoId(alt.videoId)) break;
+              }
+            } catch (_) {}
+          }
         }
 
         if (winningStream == null) {
@@ -2021,10 +2030,13 @@ class LibraryViewModel extends ChangeNotifier {
       }
     }
 
-    final cleanErr = (lastOverallError ?? 'Download failed')
+    final rawErr = (lastOverallError ?? 'Download failed')
         .toString()
         .replaceFirst('Bad state: ', '')
         .replaceAll(RegExp(r',?\s*uri=https?://\S+'), '');
+    final cleanErr = rawErr.contains('VideoUnplayableException')
+        ? 'Source unavailable on YouTube. Use Switch Source or Retry.'
+        : rawErr;
     _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
       status: DownloadStatus.failed,
       errorMessage: cleanErr,
