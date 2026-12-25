@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v1.0.3)'
         required: false
         type: string
 
@@ -34,11 +34,42 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Restore permanent Android signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing Android signing secrets! Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in Repository Settings -> Secrets -> Actions."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/offbeat-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=offbeat-release.jks
+          EOF
+
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build release APK
-        run: flutter build apk --release
+      - name: Build signed release APK
+        run: |
+          RAW_TAG="${GITHUB_REF_NAME:-1.0.0}"
+          BUILD_NAME="${RAW_TAG#v}"
+          if ! echo "$BUILD_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            BUILD_NAME="1.0.0"
+          fi
+          BUILD_NUMBER=$((10 + GITHUB_RUN_NUMBER))
+          echo "Building version ${BUILD_NAME}+${BUILD_NUMBER}"
+          flutter build apk --release --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
+
+      - name: Clean up signing secrets from runner
+        if: always()
+        run: rm -f android/offbeat-release.jks android/key.properties
 
       - name: Rename APK artifact
         run: |
@@ -68,7 +99,14 @@ jobs:
         run: flutter pub get
 
       - name: Build Windows release
-        run: flutter build windows --release
+        shell: pwsh
+        run: |
+          $rawTag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "1.0.0" }
+          $buildName = $rawTag.TrimStart('v')
+          if ($buildName -notmatch '^\d+\.\d+\.\d+') { $buildName = "1.0.0" }
+          $buildNumber = 10 + [int]$env:GITHUB_RUN_NUMBER
+          Write-Host "Building Windows version ${buildName}+${buildNumber}"
+          flutter build windows --release --build-name=$buildName --build-number=$buildNumber
 
       - name: Package Windows release zip
         shell: pwsh
