@@ -90,15 +90,15 @@ class SpotifyLoopbackServer {
   String _buildCallbackHtml({required bool ok, String? error}) {
     final title = ok ? 'Spotify Connected' : 'Authorization Failed';
     final msg = ok
-        ? 'Authorization captured successfully. You can close this tab and return to Offbeat.'
-        : 'Spotify returned an error (${error ?? 'missing code'}). Return to Offbeat and try again.';
+        ? 'Authorization captured successfully. You can close this tab and return to offBeat.'
+        : 'Spotify returned an error (${error ?? 'missing code'}). Return to offBeat and try again.';
     final accent = ok ? '#1DB954' : '#EF4444';
     return '''
 <!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>$title — Offbeat</title>
+  <title>$title — offBeat</title>
   <style>
     body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
            background:#0D0F12; color:#F5F7FA; display:flex; min-height:100vh;

@@ -48,23 +48,19 @@ class OnboardingScreen extends StatelessWidget {
                         children: [
                           Row(
                             children: [
-                              Container(
-                                width: 32,
-                                height: 32,
-                                decoration: BoxDecoration(
-                                  color: p.primaryContainer,
-                                  borderRadius: BorderRadius.circular(11),
-                                ),
-                                alignment: Alignment.center,
-                                child: Icon(
-                                  Icons.graphic_eq_rounded,
-                                  size: 18,
-                                  color: p.onPrimaryContainer,
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(11),
+                                child: Image.asset(
+                                  'assets/brand/offbeat_logo.png',
+                                  width: 34,
+                                  height: 34,
+                                  fit: BoxFit.cover,
+                                  filterQuality: FilterQuality.high,
                                 ),
                               ),
                               const SizedBox(width: 10),
                               Text(
-                                'offbeat',
+                                'offBeat',
                                 style: TextStyle(
                                   color: p.ink,
                                   fontSize: 24,

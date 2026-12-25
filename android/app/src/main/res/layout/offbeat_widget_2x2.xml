@@ -23,7 +23,7 @@
         android:layout_marginStart="12dp"
         android:layout_marginTop="12dp"
         android:alpha="0.90"
-        android:contentDescription="Offbeat"
+        android:contentDescription="offBeat"
         android:src="@drawable/ic_widget_brand" />
 
     <!-- Bottom overlay: title left, circular Play/Pause right (48dp target) -->
@@ -51,7 +51,7 @@
             android:shadowDx="0"
             android:shadowDy="1"
             android:shadowRadius="4"
-            android:text="Offbeat"
+            android:text="offBeat"
             android:textColor="#FFFFFFFF"
             android:textSize="13.5sp"
             android:textStyle="bold" />

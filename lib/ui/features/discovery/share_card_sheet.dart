@@ -221,7 +221,7 @@ class _ShareCardSheetBodyState extends State<_ShareCardSheetBody> {
                           ),
                         ),
                         Text(
-                          'offbeat',
+                          'offBeat',
                           style: TextStyle(
                             color: fgColor,
                             fontSize: 13,
@@ -249,8 +249,8 @@ class _ShareCardSheetBodyState extends State<_ShareCardSheetBody> {
                 ),
                 onPressed: () {
                   final text = widget.quote != null && widget.quote!.isNotEmpty
-                      ? '"${widget.quote!}" — ${widget.title} (${widget.subtitle}) via Offbeat'
-                      : '${widget.title} — ${widget.subtitle} on Offbeat';
+                      ? '"${widget.quote!}" — ${widget.title} (${widget.subtitle}) via offBeat'
+                      : '${widget.title} — ${widget.subtitle} on offBeat';
                   ShareCardHelper.shareWidgetCard(
                     context: context,
                     boundaryKey: _boundaryKey,

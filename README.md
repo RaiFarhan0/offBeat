@@ -1,6 +1,6 @@
 <div align="center">
 
-# offbeat
+# offBeat
 
 **Lightweight, ad-free, cross-platform music player for Android & Windows.**  
 Import Spotify playlists, stream audio-only YouTube Music, download tracks for offline playback, and sync your library & playback handoff across devices using free-tier Supabase.
@@ -14,7 +14,7 @@ Import Spotify playlists, stream audio-only YouTube Music, download tracks for o
 
 <br/>
 
-[![Offbeat Preview](./docs/preview.jpg)](./docs/preview.mp4)
+[![offBeat Preview](./docs/preview.jpg)](./docs/preview.mp4)
 
 <sub>*Click the preview image above to watch the 20-second demo video (`docs/preview.mp4`).*</sub>
 
@@ -102,7 +102,7 @@ Offbeat includes an optional, free-tier **Mobile ↔ Laptop** sync powered by yo
 │       ├── features/         # Home, Search, Player, Library, Discovery, Stats, Settings, Shell
 │       └── view_models/      # LibraryViewModel & AudioPlayerViewModel
 ├── supabase/
-│   └── schema.sql            # offbeat_sync_profiles table + RLS policy
+│   └── schema.sql            # offBeat_sync_profiles table + RLS policy
 ├── test/
 │   ├── services_test.dart    # Service & cloud handoff merge unit tests
 │   └── widget_test.dart      # UI widget tests

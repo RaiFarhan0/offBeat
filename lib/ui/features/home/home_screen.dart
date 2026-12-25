@@ -347,7 +347,7 @@ class _HomeScreenState extends State<HomeScreen> {
         slivers: [
           if (!widget.isDesktopShell)
             OffbeatLargeTitleSliver(
-              title: 'offbeat',
+              title: 'offBeat',
               subtitle: _greeting(),
               isDesktop: false,
               horizontalPadding: 16,
@@ -769,7 +769,7 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         if (!widget.isDesktopShell)
           Text(
-            'offbeat',
+            'offBeat',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

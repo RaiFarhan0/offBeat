@@ -1241,7 +1241,7 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                                   context,
                                   title: playlist.name,
                                   subtitle:
-                                      '${baseTracks.length} tracks • Offbeat Playlist',
+                                      '${baseTracks.length} tracks • offBeat Playlist',
                                   artworkUrl: playlist.artworkUrl,
                                   track: baseTracks.isNotEmpty
                                       ? baseTracks.first

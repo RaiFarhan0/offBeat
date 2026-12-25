@@ -759,8 +759,8 @@ class AudioPlayerViewModel extends ChangeNotifier {
     if (!_isWindows) return;
     final track = currentTrack;
     final nextTitle = track != null
-        ? '${track.displayTitle} — ${track.artist} • Offbeat'
-        : 'Offbeat';
+        ? '${track.displayTitle} — ${track.artist} • offBeat'
+        : 'offBeat';
     if (nextTitle != _lastWindowTitle) {
       _lastWindowTitle = nextTitle;
       unawaited(
