@@ -1,4 +1,4 @@
-name: Build & Release Offbeat
+name: Build & Release offBeat
 
 on:
   push:
