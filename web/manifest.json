@@ -1,0 +1,35 @@
+{
+    "name": "Offbeat",
+    "short_name": "Offbeat",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#F2F1EE",
+    "theme_color": "#111111",
+    "description": "Offbeat — Lightweight cross-platform music player with playlists, lyrics, DSP, stats, and cloud sync.",
+    "orientation": "any",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}
