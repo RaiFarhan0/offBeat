@@ -277,62 +277,13 @@ class NowPlayingPanel extends StatelessWidget {
                             ),
                             icon: const Icon(Icons.chevron_left_rounded),
                           ),
-                          Column(
-                            children: [
-                              Text(
-                                'Now Playing',
-                                style: TextStyle(
-                                  color: p.ink,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    badgeText,
-                                    style: TextStyle(color: p.mutedInk, fontSize: 11),
-                                  ),
-                                  if (player.isUsbDacConnected) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: p.accent.withValues(alpha: 0.14),
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: p.accent.withValues(alpha: 0.4),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.usb_rounded,
-                                            size: 10,
-                                            color: p.accent,
-                                          ),
-                                          const SizedBox(width: 3),
-                                          Text(
-                                            'USB DAC',
-                                            style: TextStyle(
-                                              color: p.accent,
-                                              fontSize: 9.5,
-                                              fontWeight: FontWeight.w700,
-                                              letterSpacing: 0.4,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ],
+                          Text(
+                            'Now Playing',
+                            style: TextStyle(
+                              color: p.ink,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ],
                         if (!isDesktopPane)
@@ -846,32 +797,7 @@ class NowPlayingPanel extends StatelessWidget {
                           ),
                         ),
                         if (lyrics.isNotEmpty)
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: p.secondaryContainer,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  track.cachedLyricsLrc != null
-                                      ? 'LRCLIB Offline ✓'
-                                      : 'LRCLIB',
-                                  style: TextStyle(
-                                    color: p.onSecondaryContainer,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Icon(Icons.open_in_full_rounded, size: 15, color: p.mutedInk),
-                            ],
-                          ),
+                          Icon(Icons.open_in_full_rounded, size: 15, color: p.mutedInk),
                       ],
                     ),
                     const SizedBox(height: 8),
