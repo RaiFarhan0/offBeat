@@ -26,13 +26,31 @@ Import your Spotify library, stream audio-only YouTube Music, download tracks fo
 
 ## Preview
 
+### Windows Desktop (Dark System Theme)
+
 <p align="center">
-  <img src="./docs/screenshots/desktop.png" alt="offBeat Windows Desktop Interface" width="100%" />
+  <img src="./docs/screenshots/desktop-home.png" alt="offBeat Windows Desktop Home" width="100%" />
 </p>
 
 <p align="center">
-  <sub><em>offBeat on Windows Desktop — 3-zone Material 3 Expressive shell with dynamic album-art theming, live Android playback handoff banner, Speed Dial, curated mixes, integrated Now Playing deck, and offline cached LRCLIB lyrics.</em></sub>
+  <sub><em>3-zone Material 3 Expressive shell with dynamic album-art theming, live Android playback handoff banner, Speed Dial, curated mixes, integrated Now Playing deck, and clean inline lyrics.</em></sub>
 </p>
+
+| Search & Import | Library |
+| :---: | :---: |
+| <img src="./docs/screenshots/desktop-search.png" alt="Desktop Search & Import" width="100%" /> | <img src="./docs/screenshots/desktop-library.png" alt="Desktop Library" width="100%" /> |
+| **Settings & Cloud Sync** | **offBeat Wrapped Stats** |
+| <img src="./docs/screenshots/desktop-settings.png" alt="Desktop Settings & Sync" width="100%" /> | <img src="./docs/screenshots/desktop-stats.png" alt="Desktop Listening Stats" width="100%" /> |
+
+### Android Mobile (Light System Theme)
+
+| Home | Now Playing | Synced Lyrics | Search & Import |
+| :---: | :---: | :---: | :---: |
+| <img src="./docs/screenshots/mobile-home.png" alt="Mobile Home" width="210" /> | <img src="./docs/screenshots/mobile-now-playing.png" alt="Mobile Now Playing" width="210" /> | <img src="./docs/screenshots/mobile-lyrics.png" alt="Mobile Synced Lyrics" width="210" /> | <img src="./docs/screenshots/mobile-search.png" alt="Mobile Search" width="210" /> |
+
+| Library | Sync & Storage | Playback & DSP | Appearance & Integrations |
+| :---: | :---: | :---: | :---: |
+| <img src="./docs/screenshots/mobile-library.png" alt="Mobile Library" width="210" /> | <img src="./docs/screenshots/mobile-settings-sync.png" alt="Mobile Settings Sync" width="210" /> | <img src="./docs/screenshots/mobile-settings-audio.png" alt="Mobile Audio Settings" width="210" /> | <img src="./docs/screenshots/mobile-settings-appearance.png" alt="Mobile Appearance Settings" width="210" /> |
 
 ---
 
@@ -187,7 +205,8 @@ flowchart LR
 ├── assets/brand/
 │   └── offbeat_logo.png               # Refined 256×256 in-app vinyl logo
 ├── docs/screenshots/
-│   └── desktop.png                    # Windows desktop live UI screenshot
+│   ├── desktop-*.png                  # Windows Desktop UI gallery (5 screens)
+│   └── mobile-*.png                   # Android Mobile UI gallery (8 screens)
 ├── lib/
 │   ├── main.dart                      # App bootstrap, ThemeMode.system & lifecycle sync hooks
 │   ├── domain/models/                 # Track, Playlist, SmartPlaylist, LyricLine, SyncDeviceState
