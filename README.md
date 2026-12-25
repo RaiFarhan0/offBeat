@@ -18,7 +18,7 @@ Import your Spotify library, stream audio-only YouTube Music, download tracks fo
 
 <br/>
 
-[**Download Latest Release**](https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest) · [**Features**](#features) · [**Cloud Sync Guide**](#cross-device-cloud-sync-supabase) · [**Architecture**](#architecture) · [**Build From Source**](#build-from-source) · [**FAQ**](#troubleshooting--faq)
+[**Download Latest Release**](https://github.com/RaiFarhan0/offBeat/releases/latest) · [**Features**](#features) · [**Cloud Sync Guide**](#cross-device-cloud-sync-supabase) · [**Architecture**](#architecture) · [**Build From Source**](#build-from-source) · [**FAQ**](#troubleshooting--faq)
 
 </div>
 
@@ -38,7 +38,7 @@ Import your Spotify library, stream audio-only YouTube Music, download tracks fo
 
 ## Download
 
-Prebuilt binaries are automatically compiled and attached to [**GitHub Releases**](https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest) on every version tag (`v*`):
+Prebuilt binaries are automatically compiled and attached to [**GitHub Releases**](https://github.com/RaiFarhan0/offBeat/releases/latest) on every version tag (`v*`):
 
 | Platform | Asset | Requirements | Installation |
 | :--- | :--- | :--- | :--- |
@@ -46,8 +46,6 @@ Prebuilt binaries are automatically compiled and attached to [**GitHub Releases*
 | **Windows** | `Offbeat-Windows-v*.zip` | Windows 10 / 11 (x64) | Extract the ZIP archive anywhere and launch `offbeat.exe`. |
 
 > **Updating from a previous Android build:** Install the new APK directly over the existing app (or run `adb install -r Offbeat-Android-v*.apk`). Do **not** uninstall first if you want to preserve offline downloads, playlists, and local settings.
->
-> **Note for repository owners:** Replace `YOUR_USERNAME/YOUR_REPO` in this README once your GitHub remote is created so all release links resolve directly.
 
 ---
 
@@ -241,8 +239,8 @@ flowchart LR
 
 ```bash
 # Clone the repository
-git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git
-cd YOUR_REPO
+git clone https://github.com/RaiFarhan0/offBeat.git
+cd offBeat
 
 # Install packages
 flutter pub get
