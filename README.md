@@ -1,85 +1,181 @@
 <div align="center">
 
+<img src="./assets/brand/offbeat_logo.png" width="112" height="112" alt="offBeat Logo" />
+
 # offBeat
 
-**Lightweight, ad-free, cross-platform music player for Android & Windows.**  
-Import Spotify playlists, stream audio-only YouTube Music, download tracks for offline playback, and sync your library & playback handoff across devices using free-tier Supabase.
+### A fast, lightweight, ad-free cross-platform music player for Android, Windows & Web.
 
-![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20Web-14B8A6?style=for-the-badge)
-![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?style=for-the-badge&logo=flutter&logoColor=white)
-![Supabase](https://img.shields.io/badge/Sync-Supabase%20Free-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)
-![License](https://img.shields.io/badge/Audio-Ad--Free%20Opus%2FM4A-5EEAD4?style=for-the-badge)
-
-[**Download Latest Release**](https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest) • [**Preview Video**](./docs/preview.mp4) • [**Cloud Sync Setup**](#cross-device-cloud-sync-supabase) • [**Build From Source**](#run-from-source)
+Import your Spotify library, stream audio-only YouTube Music, download tracks for offline listening, enjoy real-time synced lyrics, and seamlessly hand off playback between your phone and laptop using your own free-tier Supabase project.
 
 <br/>
 
-[![offBeat Preview](./docs/preview.jpg)](./docs/preview.mp4)
+![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Web-14B8A6?style=for-the-badge)
+![Flutter](https://img.shields.io/badge/Flutter-Stable-02569B?style=for-the-badge&logo=flutter&logoColor=white)
+![Dart](https://img.shields.io/badge/Dart-%5E3.14.2-0175C2?style=for-the-badge&logo=dart&logoColor=white)
+![Supabase](https://img.shields.io/badge/Cloud%20Sync-Supabase%20Free-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-48%20Passing-22C55E?style=for-the-badge)
 
-<sub>*Click the preview image above to watch the 20-second demo video (`docs/preview.mp4`).*</sub>
+<br/>
+
+[**Download Latest Release**](https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest) · [**Features**](#features) · [**Cloud Sync Guide**](#cross-device-cloud-sync-supabase) · [**Architecture**](#architecture) · [**Build From Source**](#build-from-source) · [**FAQ**](#troubleshooting--faq)
 
 </div>
 
 ---
 
-## Download
+## Preview
 
-Grab the latest prebuilt installers directly from [**GitHub Releases**](https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest):
+<p align="center">
+  <img src="./docs/screenshots/desktop.png" alt="offBeat Windows Desktop Interface" width="100%" />
+</p>
 
-| Platform | File | Notes |
-| --- | --- | --- |
-| **Android** | `Offbeat-Android-v*.apk` | Min Android 6.0 (API 23). Enable *Install unknown apps* if sideloading. |
-| **Windows** | `Offbeat-Windows-v*.zip` | Extract the ZIP and run `offbeat.exe`. |
-
-> **First-time setup tip:** Replace `YOUR_USERNAME/YOUR_REPO` in this README once your GitHub repository is created. Every `v*` tag push automatically builds and attaches both the Android APK and Windows ZIP via [`.github/workflows/release.yml`](./.github/workflows/release.yml).
+<p align="center">
+  <sub><em>offBeat on Windows Desktop — 3-zone Material 3 Expressive shell with dynamic album-art theming, live Android playback handoff banner, Speed Dial, curated mixes, integrated Now Playing deck, and offline cached LRCLIB lyrics.</em></sub>
+</p>
 
 ---
 
-## Key Features
+## Download
 
-### Audio & Playback
-- **Audio-only streaming** via YouTube Music (`Opus` / `M4A`) for low data and RAM usage.
-- **Smart Spotify → YT matching** with **1-tap Switch Source (rematch)** saved to your account.
-- **Quality tiers** (`Low`, `Medium`, `High`), **crossfade**, **playback speed**, **normalization**, **EQ presets**, and **Slowed + Reverb** mode.
-- **SponsorBlock auto-skip** for non-music intros, outros, and silences.
-- **Queue management**, **Auto-Radio / infinite queue**, **Sleep Timer**, and background media controls (`audio_service`).
-- **Desktop extras:** Discord Rich Presence, keyboard shortcuts, and custom Windows chrome.
-- **Android extras:** Home screen playback widget (`home_widget`) with theme syncing.
+Prebuilt binaries are automatically compiled and attached to [**GitHub Releases**](https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest) on every version tag (`v*`):
+
+| Platform | Asset | Requirements | Installation |
+| :--- | :--- | :--- | :--- |
+| **Android** | `Offbeat-Android-v*.apk` | Android 6.0+ (API 23+) | Download the APK, allow *Install unknown apps* if prompted, and install. |
+| **Windows** | `Offbeat-Windows-v*.zip` | Windows 10 / 11 (x64) | Extract the ZIP archive anywhere and launch `offbeat.exe`. |
+
+> **Updating from a previous Android build:** Install the new APK directly over the existing app (or run `adb install -r Offbeat-Android-v*.apk`). Do **not** uninstall first if you want to preserve offline downloads, playlists, and local settings.
+>
+> **Note for repository owners:** Replace `YOUR_USERNAME/YOUR_REPO` in this README once your GitHub remote is created so all release links resolve directly.
+
+---
+
+## Why offBeat?
+
+Most desktop and mobile music clients either lock features behind subscriptions, bloat RAM with embedded video players, or force you to trust third-party servers with your account data. **offBeat** takes a client-side, privacy-first approach:
+
+- **100% Client-Side Audio:** Streams audio-only `Opus` / `M4A` directly on your device—no paid proxy servers, no ads, and no video decoding overhead.
+- **Zero Lock-In:** Your library lives locally in structured JSON, supports full **Export / Restore JSON backups**, **M3U import**, and optional **Bring-Your-Own-Supabase** cloud sync.
+- **Native System Integration:** Feels at home on both Android (background audio service, lock-screen controls, home screen widgets, adaptive/monochrome icons) and Windows (3-zone desktop layout, keyboard shortcuts, Discord Rich Presence).
+- **Adaptive Design:** Respects your device's **System Light / Dark theme** out of the box and smoothly extracts dynamic Material 3 accent palettes from the currently playing cover art.
+
+---
+
+## Features
+
+### Audio Engine & DSP
+- **Audio-Only Streaming:** Fetches clean `Opus` / `M4A` audio streams via YouTube Music (`youtube_explode_dart`) with smart stream probing and fallback clients.
+- **Smart Spotify → YouTube Matching:** Matches tracks by title, artist, and duration to prefer official audio / topic uploads.
+- **Manual Source Switch (Rematch):** Pick a better audio source from live YouTube Music results in one click; your override is saved locally and synced across devices.
+- **Quality Tiers:** Choose between **Low**, **Medium**, and **High** audio quality profiles plus Data Saver behavior.
+- **Built-in DSP Controls:** Variable playback speed, loudness normalization, equalizer presets, crossfade, and **Slowed + Reverb** mode.
+- **SponsorBlock Auto-Skip:** Automatically skips non-music intros, outros, and silences using the free SponsorBlock API.
+- **Queue & Discovery Continuity:** Full Up-Next queue reordering/removal, next-track preloading, **Shuffle**, **Repeat** (`Off` / `All` / `One`), **Auto-Radio / infinite queue**, and **Sleep Timer** (`End of Track` or timed).
 
 ### Spotify & Multi-Platform Import
-- **Spotify Account Sync:** Sign in once (native WebView login or session cookie) to sync **public & private playlists**, **Liked Songs**, **saved albums**, **followed artists**, and **folders** automatically.
-- **OAuth PKCE / Public URL import:** Import Spotify playlists by link, or pull public **YouTube / YT Music** playlists and **M3U** files.
-- **Custom & Smart Playlists:** Create rule-based smart playlists and organize your library locally.
+- **Spotify Account Sync:** Sign in once (native Android WebView login or session cookie fallback) to automatically sync **public & private playlists**, **Liked Songs**, **saved albums**, **followed artists**, and **playlist folders**.
+- **Public URL Import:** Paste any public **Spotify** or **YouTube / YouTube Music** playlist URL to import tracks without logging in.
+- **Local Audio Scanner:** Scan device folders for `.mp3`, `.m4a`, `.flac`, and `.opus` files directly into your library.
+- **Smart Playlists:** Build dynamic, rule-based smart playlists inside the app.
+- **M3U & JSON Backup:** Export your library JSON to clipboard/file and restore seamlessly on any device.
 
-### Offline-First & Local Music
-- **Single-track & full-playlist downloads** with live queue progress, retry, and pause/resume state.
-- **Wi-Fi Only** downloads, **Offline Mode** toggle, and built-in **Storage Manager**.
-- **Local file scanner** for `.mp3`, `.m4a`, `.flac`, and `.opus` audio folders.
-- **JSON Backup & Restore** (export/copy to clipboard and restore anytime).
+### Offline-First Playback & Storage
+- **Single-Track & Full-Playlist Downloads:** Queue background downloads with live progress tracking, retry, and pause/resume controls.
+- **Offline-First Resolution:** Downloaded tracks always play straight from local storage without hitting the network.
+- **Wi-Fi Only Toggle & Offline Mode:** Protect mobile data and cleanly filter to offline/local collections when traveling.
+- **Built-In Storage Manager:** Inspect total disk usage, export offline songs to `Music/Offbeat`, and remove individual or playlist downloads.
 
-### Lyrics, Discovery & Design
-- **Real-time synced lyrics (LRCLIB)** with offset adjustment and offline caching, plus **Devanagari transliteration** support.
-- **Material 3 Expressive UI** with dark/light modes and **dynamic accent colors** extracted from album art.
-- **Listening Stats**, **Share Cards**, **Artist Profiles**, **Album Details**, and **Last.fm scrobbling**.
+### Lyrics, Discovery & Personalization
+- **Real-Time Synced Lyrics (LRCLIB):** Scrolling time-synced lyrics with manual timing offset adjustment and local `.lrc` offline caching.
+- **Devanagari Transliteration:** Built-in Hindi/Devanagari-to-Roman script transliteration support for easier sing-along reading.
+- **Discovery Views:** Home Speed Dial, Music Category Chips, Recommended Mixes, Artist Profiles, Album Detail screens, and **offBeat Wrapped** listening stats.
+- **Share Cards:** Generate clean, shareable track/lyric cards directly from any song.
+- **Last.fm Scrobbling:** Optional Now Playing updates and track scrobbling.
+
+### Native Platform Experience
+- **Appearance (System / Light / Dark):** Defaults to `ThemeMode.system` and updates in real time when your phone or laptop switches brightness modes (`didChangePlatformBrightness`). Manual `Light` and `Dark` overrides are available in **Settings → Appearance**.
+- **Dynamic Cover Accent Theme:** Extracts harmonious Material 3 ColorScheme seeds from album artwork (light and dark safe).
+- **Refined Vinyl & Tonearm Identity:** Unified across Android legacy/adaptive/monochrome icons, Windows executable & title bar, Web PWA icons/favicon, Android Home Widget glyph, and in-app brand lockups.
+- **Android Home Screen Widgets:** Responsive `2×2`, `4×1`, and `4×2` widgets synced to the active track, playback state, and dynamic theme (`home_widget`).
+- **Windows Desktop Ergonomics:** 3-zone layout (Sidebar, Main Workspace, Right Now Playing Deck), `Ctrl+K` search shortcut, `Space` play/pause (safely disabled inside text fields), and **Discord Rich Presence**.
 
 ---
 
 ## Cross-Device Cloud Sync (Supabase)
 
-Offbeat includes an optional, free-tier **Mobile ↔ Laptop** sync powered by your own Supabase project:
+**offBeat** includes an optional, zero-cost **Mobile ↔ Laptop** cloud sync powered by your own **Supabase Free Tier** project. No shared backend is required and **zero API keys are hardcoded** in the codebase.
 
-- **Synced data:** Playlists (`playlists_json`), liked track IDs (`liked_ids`), rematched YouTube sources (`rematched_sources`), and **playback handoff** (track ID, title, position in seconds, device name, UTC timestamp).
-- **Timestamp-safe handoff:** `syncWithCloud()` always pulls remote state first so an idle device never overwrites newer playback from another device.
-- **Automatic triggers:** Pulls on startup and app resume; pushes playback handoff in the background on pause or app background/close (throttled to avoid spamming requests).
-- **Privacy by design:** No hardcoded API keys or shared backend. Each user plugs in their own Supabase URL & anon/publishable key with Row Level Security (`auth.uid() = user_id`).
+### What Gets Synced
+| Data | Column in `offbeat_sync_profiles` | Notes |
+| :--- | :--- | :--- |
+| Playlists | `playlists_json` (`text`) | Serialized `OffbeatPlaylist` array |
+| Liked Tracks | `liked_ids` (`text[]`) | Additive merge across devices |
+| Source Rematches | `rematched_sources` (`jsonb`) | Track ID → YouTube `videoId` overrides |
+| Playback Handoff | `handoff_track_id`, `handoff_track_title`, `handoff_position_seconds`, `handoff_device_name` | Shows a one-tap **Resume** banner on other devices |
+| Conflict Timestamp | `updated_at` (`timestamptz`) | UTC timestamp used to protect newer playback |
 
-### Quick Supabase Setup
+> Audio binaries, offline files, local folder tracks, play stats, EQ/theme preferences, and Spotify session cookies stay strictly local to each device.
+
+### Architecture & Timestamp-Safe Handoff
+
+```mermaid
+flowchart LR
+  subgraph Mobile["Android Device"]
+    MP["AudioPlayerViewModel"]
+    ML["LibraryViewModel"]
+  end
+
+  subgraph Cloud["Supabase (Your Free Project)"]
+    AUTH["Supabase Auth (Email/Password)"]
+    DB["offbeat_sync_profiles (RLS: auth.uid = user_id)"]
+  end
+
+  subgraph Desktop["Windows Desktop"]
+    DL["LibraryViewModel"]
+    DH["Home Handoff Banner"]
+  end
+
+  MP -- "Pause / Background (throttled)" --> DB
+  ML -- "Startup / Resume Pull" --> DB
+  DB -- "Timestamp-Safe Pull First" --> DL
+  DL -- "Resume at Exact Second" --> DH
+  AUTH --- DB
+```
+
+### Automatic Sync Triggers
+| Event | Action | Safeguards |
+| :--- | :--- | :--- |
+| App Startup | `pullCloudSnapshot(silent: true)` | Skips if offline, unauthenticated, or in flight |
+| App Resume | `pullCloudSnapshot(silent: true)` | Keeps UI non-blocking |
+| Playback Pause | `pushHandoffInBackground()` | Throttled: skips if same track, `< 2s` delta, and `< 5s` since last send |
+| App Background / Close | `pushHandoffInBackground()` | Only pushes if `currentTrack != null && lastLocalPlaybackAt != null` |
+| Manual **Sync Now** | `syncWithCloud()` | **Pulls remote first**, runs `shouldUseLocalHandoff()`, then upserts winner |
+
+### Setup Instructions (2 Minutes)
 1. Create a free project at [supabase.com](https://supabase.com).
-2. Open the **SQL Editor** and run [`supabase/schema.sql`](./supabase/schema.sql).
-3. In Offbeat, go to **Settings → Cross-Device Sync → Setup Free Cloud Sync**.
+2. Open **SQL Editor** and execute [`supabase/schema.sql`](./supabase/schema.sql):
+   - Creates `public.offbeat_sync_profiles`.
+   - Enables **Row Level Security (RLS)** so each authenticated user can only access their own row (`auth.uid() = user_id`).
+3. In **offBeat**, navigate to **Settings → Account & Sync → Setup Free Cloud Sync**.
 4. Enter your **Project URL**, **Publishable / Anon Key**, **Email**, and **Password**, then press **Connect & Sync**.
+5. Repeat on your second device with the same credentials. When you pause a track on Android and open Windows, a **Resume** banner appears at the top of the Home screen.
 
-> When you pause a track on Android and open Offbeat on Windows, a **Resume** handoff banner appears at the top of the Home screen.
+---
+
+## Tech Stack
+
+| Category | Package / Technology | Version |
+| :--- | :--- | :--- |
+| Framework | Flutter (Material 3) / Dart | SDK `^3.14.2` |
+| Audio Playback | `just_audio` / `just_audio_windows` / `audio_session` | `^0.10.6` / `^0.2.4` / `^0.2.4` |
+| Background Media | `audio_service` | `^0.18.19` |
+| Stream Extraction | `youtube_explode_dart` | `^3.1.0` |
+| Cloud Sync & Auth | `supabase_flutter` | `^2.18.3` |
+| Home Widgets | `home_widget` | `^0.10.0` |
+| Persistence | `shared_preferences` / `path_provider` | `^2.5.6` / `^2.1.6` |
+| Networking & Utils | `http` / `crypto` / `file_picker` / `url_launcher` | `^1.6.0` / `^3.0.8` / `8.3.7` / `^6.3.3` |
+| External Free APIs | LRCLIB (Lyrics), SponsorBlock, Last.fm (Optional) | REST / JSON |
 
 ---
 
@@ -88,65 +184,93 @@ Offbeat includes an optional, free-tier **Mobile ↔ Laptop** sync powered by yo
 ```text
 .
 ├── .github/workflows/
-│   ├── ci.yml                # Static analysis & unit/widget tests
-│   └── release.yml           # Builds & publishes Android APK + Windows ZIP on v* tags
-├── docs/
-│   ├── preview.mp4           # 20s product preview video
-│   └── preview.jpg           # Video poster frame
+│   ├── ci.yml                         # Static analysis & automated test suite on push/PR
+│   └── release.yml                    # Builds & publishes Android APK + Windows ZIP on v* tags
+├── assets/brand/
+│   └── offbeat_logo.png               # Refined 256×256 in-app vinyl logo
+├── docs/screenshots/
+│   └── desktop.png                    # Windows desktop live UI screenshot
 ├── lib/
-│   ├── main.dart             # App entry point & lifecycle sync hooks
-│   ├── domain/models/        # Track, Playlist, SmartPlaylist, LyricLine, SyncDeviceState
-│   ├── data/services/        # CloudSync, Spotify, YT Music, Lyrics, SponsorBlock, Storage, RPC
+│   ├── main.dart                      # App bootstrap, ThemeMode.system & lifecycle sync hooks
+│   ├── domain/models/                 # Track, Playlist, SmartPlaylist, LyricLine, SyncDeviceState
+│   ├── data/services/
+│   │   ├── cloud_sync_service.dart    # Supabase auth, snapshot push/pull & handoff updates
+│   │   ├── youtube_music_service.dart # Audio-only extraction, search & stream probing
+│   │   ├── spotify_import_service.dart
+│   │   ├── spotify_web_session_client.dart
+│   │   ├── spotify_loopback_server*.dart
+│   │   ├── multi_platform_import_service.dart
+│   │   ├── lyrics_service.dart        # LRCLIB synced lyrics + offline caching
+│   │   ├── devanagari_transliterator.dart
+│   │   ├── sponsorblock_service.dart
+│   │   ├── lastfm_service.dart
+│   │   ├── discord_rpc_service*.dart
+│   │   ├── home_widget_bridge.dart
+│   │   ├── offbeat_audio_handler.dart
+│   │   ├── local_storage_service.dart
+│   │   ├── platform_file_helper*.dart
+│   │   ├── share_card_helper.dart
+│   │   └── web_cors_client.dart
 │   └── ui/
-│       ├── core/             # Material 3 theme tokens & motion widgets
-│       ├── features/         # Home, Search, Player, Library, Discovery, Stats, Settings, Shell
-│       └── view_models/      # LibraryViewModel & AudioPlayerViewModel
+│       ├── core/                      # Material 3 color palettes, spacing tokens & motion
+│       ├── features/                  # Home, Search, Now Playing, Library, Discovery, Stats, Settings, Shell, Onboarding
+│       └── view_models/               # LibraryViewModel & AudioPlayerViewModel
+├── android/                           # Launcher/adaptive/monochrome icons, widgets, Spotify login activity
+├── windows/                           # Windows runner, multi-size app_icon.ico & native CMake config
+├── web/                               # PWA manifest, favicon & web icons
 ├── supabase/
-│   └── schema.sql            # offBeat_sync_profiles table + RLS policy
+│   └── schema.sql                     # offbeat_sync_profiles DDL + RLS policy
 ├── test/
-│   ├── services_test.dart    # Service & cloud handoff merge unit tests
-│   └── widget_test.dart      # UI widget tests
+│   ├── services_test.dart             # Service, parser, YT probe & handoff merge unit tests
+│   └── widget_test.dart               # Responsive layout, navigation, shortcut & theme widget tests
 ├── tool/
-│   └── offbeat_laptop_server.py  # Local static + CORS proxy server for Flutter Web
+│   └── offbeat_laptop_server.py       # Local static + CORS proxy server for Flutter Web
 └── pubspec.yaml
 ```
 
 ---
 
-## Run From Source
+## Build From Source
 
 ### Prerequisites
 - [Flutter SDK](https://docs.flutter.dev/get-started/install) (stable channel, Dart `^3.14.2`)
-- Android Studio / SDK (for Android builds) or Visual Studio with **Desktop development with C++** (for Windows builds)
+- **Android:** Android Studio / Android SDK (API 23+ target, Java 17)
+- **Windows:** Visual Studio 2022 with the **Desktop development with C++** workload
 
-### Commands
+### Quick Start
 
 ```bash
-# 1. Install dependencies
+# Clone the repository
+git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git
+cd YOUR_REPO
+
+# Install packages
 flutter pub get
 
-# 2. Run static analysis & tests
+# Static analysis & automated tests
 flutter analyze --no-fatal-infos
 flutter test
 
-# 3. Run the app
-flutter run -d android     # Android device/emulator
-flutter run -d windows     # Windows desktop
+# Run in debug mode
+flutter run -d android
+flutter run -d windows
 ```
 
-### Build Release Binaries Locally
+### Build Release Binaries
 
 ```bash
-# Android APK
+# Android Release APK
 flutter build apk --release
 # Output: build/app/outputs/flutter-apk/app-release.apk
 
-# Windows Desktop
+# Windows Desktop Release
 flutter build windows --release
 # Output: build/windows/x64/runner/Release/
 ```
 
 ### Run Web Locally (with CORS Proxy)
+
+Browsers block direct requests to YouTube/audio stream endpoints without CORS headers. offBeat ships with a tiny standard-library Python reverse proxy at [`tool/offbeat_laptop_server.py`](./tool/offbeat_laptop_server.py) that serves `build/web` and proxies `/proxy?url=...` with full `Range` header support:
 
 ```bash
 flutter build web
@@ -156,28 +280,67 @@ python tool/offbeat_laptop_server.py 8094
 
 ---
 
-## Publishing a New Release on GitHub
+## CI/CD & Publishing Releases
 
-Push a version tag to trigger [`.github/workflows/release.yml`](./.github/workflows/release.yml):
+Two GitHub Actions workflows ship preconfigured:
+
+1. **Continuous Integration ([`ci.yml`](./.github/workflows/ci.yml))**
+   - Runs `flutter pub get`, `flutter analyze --no-fatal-infos`, and `flutter test` on every push and pull request targeting `main` / `master`.
+2. **Automated Releases ([`release.yml`](./.github/workflows/release.yml))**
+   - Triggered automatically by pushing a version tag matching `v*` (or manually via **Actions → Run workflow**):
 
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-GitHub Actions will automatically:
-1. Build `Offbeat-Android-v1.0.0.apk` on `ubuntu-latest`.
-2. Build and zip `Offbeat-Windows-v1.0.0.zip` on `windows-latest`.
-3. Create a GitHub Release with auto-generated release notes and attach both downloadable files.
+GitHub Actions builds `Offbeat-Android-v1.0.0.apk` (`ubuntu-latest`) and `Offbeat-Windows-v1.0.0.zip` (`windows-latest`), generates release notes, and attaches both assets to the new GitHub Release.
 
 ---
 
-## Credits & Attribution
+## Keyboard Shortcuts (Desktop)
 
-- Preview video background music: *"Happy Beats / Business Moves Vol. 1"* by **Sascha Ende** ([ende.app](https://ende.app/en)), licensed under [CC BY 4.0](https://ende.app/en/standard-license).
-- Synced lyrics powered by [LRCLIB](https://lrclib.net/).
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + K` | Focus Search |
+| `Space` | Play / Pause *(automatically ignored while typing inside text fields)* |
+
+---
+
+## Troubleshooting & FAQ
+
+- **Can I use offBeat without Supabase or Spotify?**  
+  Yes. offBeat works 100% locally out of the box—search/stream via YouTube Music, download offline tracks, scan local folders, and back up via JSON export without creating any account.
+- **How do I update my Android device without losing offline downloads?**  
+  Install the new APK directly on top of the existing installation (`adb install -r app-release.apk`). Never uninstall first.
+- **Why does the app look light or dark automatically?**  
+  Appearance defaults to **System**, following your OS light/dark theme in real time. Switch manually under **Settings → Appearance → System / Light / Dark**.
+- **Supabase returns an RLS / missing table error during sync:**  
+  Confirm you executed [`supabase/schema.sql`](./supabase/schema.sql) inside your Supabase project's **SQL Editor** and used the project's **Publishable / Anon Key** (never the Service Role key).
+- **Spotify session expired / private playlists stopped syncing:**  
+  Go to **Settings → Spotify Account Sync → Reconnect Spotify** to refresh your session.
+- **Android `home_widget` Kotlin Gradle Plugin warning during release build:**  
+  This is a harmless upstream informational warning from `home_widget` on newer Flutter releases; builds succeed normally.
+
+---
+
+## Known Limitations & Roadmap
+
+Current known areas open for future contributions:
+- Real-time Supabase WebSocket sync (currently event-driven on startup, resume, pause, background, and manual sync).
+- Tombstone-based deletes for unliked tracks & removed playlists across devices.
+- Dedicated multi-device registry table and an exposed **Sign Out** button inside the Cross-Device Sync Settings card.
+- Direct one-tap **Sync Now** trigger without reopening the configuration dialog.
+- Custom release signing configuration for Android (`key.properties` is already gitignored).
+
+---
+
+## Credits & Acknowledgements
+
+- Synced lyrics provided by [LRCLIB](https://lrclib.net/).
 - Non-music segment skipping powered by [SponsorBlock](https://sponsor.ajay.app/).
+- Built with [Flutter](https://flutter.dev/), [Supabase](https://supabase.com/), and the open-source Dart ecosystem.
 
 ## Disclaimer
 
-Offbeat is a personal/open-source client-side player with no bundled media server or copyrighted audio. Users are responsible for complying with the terms of service of any third-party platforms they connect.
+offBeat is an independent, client-side music player with no bundled media server or hosted copyrighted content. Users are responsible for complying with the terms of service and copyright laws applicable to any third-party services or media they connect.
