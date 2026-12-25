@@ -443,10 +443,16 @@ class LibraryViewModel extends ChangeNotifier {
       } catch (_) {}
     }
 
-    if (_playlists.isEmpty) {
-      _playlists = [_starterCrate()];
+    final hadLegacyStarter =
+        _playlists.any((p) => p.id == 'offbeat_starter_mix' && p.tracks.every((t) => t.id.startsWith('sp_starter_')));
+    if (hadLegacyStarter) {
+      _playlists = _playlists
+          .where((p) => !(p.id == 'offbeat_starter_mix' && p.tracks.every((t) => t.id.startsWith('sp_starter_'))))
+          .toList();
+      _invalidateTrackCache();
       await _storage.savePlaylists(_playlists);
-    } else {
+    }
+    if (_playlists.isNotEmpty) {
       await _sanitizePlaylistTrackArtwork();
     }
 
@@ -2558,48 +2564,5 @@ class LibraryViewModel extends ChangeNotifier {
     _isBusy = busy;
     _statusMessage = msg;
     notifyListeners();
-  }
-
-  OffbeatPlaylist _starterCrate() {
-    return OffbeatPlaylist(
-      id: 'offbeat_starter_mix',
-      name: 'Late Night Essentials',
-      origin: PlaylistOrigin.spotify,
-      lastSyncedAt: DateTime.now(),
-      tracks: const [
-        Track(
-          id: 'sp_starter_1',
-          title: 'Midnight City',
-          artist: 'M83',
-          album: "Hurry Up, We're Dreaming",
-          durationSeconds: 243,
-          sourceType: TrackSourceType.ytStream,
-        ),
-        Track(
-          id: 'sp_starter_2',
-          title: 'Teardrop',
-          artist: 'Massive Attack',
-          album: 'Mezzanine',
-          durationSeconds: 330,
-          sourceType: TrackSourceType.ytStream,
-        ),
-        Track(
-          id: 'sp_starter_3',
-          title: 'Electric Relaxation',
-          artist: 'A Tribe Called Quest',
-          album: 'Midnight Marauders',
-          durationSeconds: 226,
-          sourceType: TrackSourceType.ytStream,
-        ),
-        Track(
-          id: 'sp_starter_4',
-          title: 'After Hours',
-          artist: 'The Weeknd',
-          album: 'After Hours',
-          durationSeconds: 361,
-          sourceType: TrackSourceType.ytStream,
-        ),
-      ],
-    );
   }
 }

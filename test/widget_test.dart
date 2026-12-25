@@ -32,13 +32,8 @@ void main() {
     await tester.tap(find.text('Skip'));
     await tester.pumpAndSettle();
 
-    // Home redesign: Favorite Artists & Recommended For You
-    expect(find.text('FAVORITE ARTISTS'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('RECOMMENDED FOR YOU'),
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
+    // Fresh install starts clean with no pre-populated starter playlist
+    expect(find.text('Late Night Essentials'), findsNothing);
     expect(find.text('RECOMMENDED FOR YOU'), findsOneWidget);
 
     // Search tab
@@ -190,6 +185,24 @@ void main() {
 
     final mockClient = MockClient((_) async => http.Response('{}', 404));
     final storage = LocalStorageService();
+    await storage.savePlaylists([
+      OffbeatPlaylist(
+        id: 'test_playlist',
+        name: 'Late Night Essentials',
+        origin: PlaylistOrigin.custom,
+        lastSyncedAt: DateTime(2026),
+        tracks: const [
+          Track(
+            id: 'test_track_1',
+            title: 'Midnight City',
+            artist: 'M83',
+            album: "Hurry Up, We're Dreaming",
+            durationSeconds: 243,
+            sourceType: TrackSourceType.ytStream,
+          ),
+        ],
+      ),
+    ]);
     final yt = YouTubeMusicService(client: mockClient);
     final lyrics = LyricsService(client: mockClient);
     final spotify = SpotifyImportService(client: mockClient);
