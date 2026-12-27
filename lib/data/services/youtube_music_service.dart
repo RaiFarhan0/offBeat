@@ -40,7 +40,7 @@ class YouTubeMusicService {
     return YouTubeMusicService._(
       yt: yt ?? YoutubeExplode(httpClient: YoutubeHttpClient(httpClient)),
       httpClient: httpClient,
-      ownsHttpClient: yt != null && client == null,
+      ownsHttpClient: yt == null && client == null,
     );
   }
 
@@ -57,6 +57,14 @@ class YouTubeMusicService {
   String? _cachedVisitorData;
   DateTime? _visitorDataFetchedAt;
   Future<String?>? _inFlightVisitorData;
+
+  /// Tracks the most recently verified client and temporary cooldowns for failing clients
+  /// so playback and downloads stick to healthy extractors and avoid repeated 403 stalls.
+  String? _lastWinningClient;
+  final Map<String, DateTime> _clientCooldownUntil = {};
+  final Map<String, int> _clientFailureStreak = {};
+  static const Duration _clientCooldownDuration = Duration(minutes: 3);
+  static const int _clientFailureThreshold = 2;
 
   static const Map<String, String> androidClientHeaders = {
     'User-Agent':
@@ -101,12 +109,142 @@ class YouTubeMusicService {
       },
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
       headers: {
+        'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
         'X-YouTube-Client-Name': '101',
         'X-YouTube-Client-Version': '1.02',
         if (visitorData != null && visitorData.isNotEmpty)
           'X-Goog-Visitor-Id': visitorData,
       },
     );
+  }
+
+  static YoutubeApiClient buildAndroidVrClient([String? visitorData]) {
+    return YoutubeApiClient(
+      {
+        'context': {
+          'client': {
+            'clientName': 'ANDROID_VR',
+            'clientVersion': '1.56.21',
+            'deviceModel': 'Quest 3',
+            'osVersion': '12',
+            'osName': 'Android',
+            'androidSdkVersion': '32',
+            'hl': 'en',
+            'timeZone': 'UTC',
+            'utcOffsetMinutes': 0,
+            if (visitorData != null && visitorData.isNotEmpty)
+              'visitorData': visitorData,
+          },
+        },
+      },
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      headers: {
+        'User-Agent': androidVrClientHeaders['User-Agent']!,
+        if (visitorData != null && visitorData.isNotEmpty)
+          'X-Goog-Visitor-Id': visitorData,
+      },
+    );
+  }
+
+  static YoutubeApiClient buildAndroidSdklessClient([String? visitorData]) {
+    return YoutubeApiClient(
+      {
+        'context': {
+          'client': {
+            'clientName': 'ANDROID',
+            'clientVersion': '20.10.38',
+            'userAgent': androidClientHeaders['User-Agent']!,
+            'hl': 'en',
+            'timeZone': 'UTC',
+            'utcOffsetMinutes': 0,
+            'osName': 'Android',
+            'osVersion': '11',
+            if (visitorData != null && visitorData.isNotEmpty)
+              'visitorData': visitorData,
+          },
+        },
+      },
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      headers: {
+        'User-Agent': androidClientHeaders['User-Agent']!,
+        if (visitorData != null && visitorData.isNotEmpty)
+          'X-Goog-Visitor-Id': visitorData,
+      },
+    );
+  }
+
+  /// Clears cached `visitorData` so the next request obtains a fresh session token.
+  void invalidateVisitorData() {
+    _cachedVisitorData = null;
+    _visitorDataFetchedAt = null;
+  }
+
+  void _recordClientSuccess(String label) {
+    final baseLabel = label.replaceFirst('_refreshed', '');
+    _lastWinningClient = baseLabel;
+    _clientFailureStreak.remove(baseLabel);
+    _clientCooldownUntil.remove(baseLabel);
+  }
+
+  void _recordClientFailure(String label) {
+    final baseLabel = label.replaceFirst('_refreshed', '');
+    final streak = (_clientFailureStreak[baseLabel] ?? 0) + 1;
+    _clientFailureStreak[baseLabel] = streak;
+    if (streak >= _clientFailureThreshold) {
+      _clientCooldownUntil[baseLabel] =
+          DateTime.now().add(_clientCooldownDuration);
+    }
+  }
+
+  /// Converts raw YouTube / network / player exceptions into clear, user-friendly messages.
+  static String formatUserFriendlyError(
+    Object error, {
+    String fallback = 'Could not play this track right now. Please try again.',
+  }) {
+    final raw = error
+        .toString()
+        .replaceFirst('Bad state: ', '')
+        .replaceAll(RegExp(r',?\s*uri=https?://\S+'), '')
+        .trim();
+    final lower = raw.toLowerCase();
+
+    if (lower.contains('offline mode is on')) {
+      return raw;
+    }
+    if (lower.contains('sign in to confirm') ||
+        lower.contains('not a bot') ||
+        lower.contains('login_required')) {
+      return 'YouTube temporarily blocked this stream. Tap Retry or Switch Source.';
+    }
+    if (lower.contains('videounplayableexception') ||
+        lower.contains('is unplayable') ||
+        lower.contains('streams are not available') ||
+        lower.contains('videounavailableexception') ||
+        lower.contains('no playable streams')) {
+      return 'This YouTube source is unavailable. Tap Retry or Switch Source.';
+    }
+    if (lower.contains('timeout') || lower.contains('timed out')) {
+      return 'Connection timed out. Check your internet and tap Retry.';
+    }
+    if (lower.contains('socketexception') ||
+        lower.contains('failed host lookup') ||
+        lower.contains('network is unreachable') ||
+        lower.contains('connection refused') ||
+        lower.contains('connection reset')) {
+      return 'Network interrupted. Check your connection and tap Retry.';
+    }
+    if (lower.contains('http 429') || lower.contains('too many requests')) {
+      return 'YouTube is rate-limiting requests. Wait a moment and tap Retry.';
+    }
+    if (lower.contains('http 403') || lower.contains('forbidden')) {
+      return 'YouTube rejected this stream link. Tap Retry or Switch Source.';
+    }
+    if (lower.contains('incomplete download')) {
+      return 'Download ended early due to a network drop. Tap Retry.';
+    }
+    if (raw.isEmpty) return fallback;
+    return raw.length > 140 ? '${raw.substring(0, 137)}...' : raw;
   }
 
   static const YoutubeApiClient visionOsClient = YoutubeApiClient(
@@ -187,7 +325,39 @@ class YouTubeMusicService {
         }
       } catch (_) {}
 
-      // Fallback: extract visitorData from YouTube home/watch page if visitor_id fails.
+      // Fallback 2: extract visitorData from sw.js_data (lightweight JSON array).
+      try {
+        final res = await _httpClient
+            .get(
+              Uri.parse('https://www.youtube.com/sw.js_data'),
+              headers: const {
+                'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'Accept-Language': 'en-US,en;q=0.9',
+              },
+            )
+            .timeout(const Duration(seconds: 6));
+        if (res.statusCode == 200) {
+          var body = res.body;
+          if (body.startsWith(")]}'")) {
+            body = body.substring(4);
+          }
+          final data = jsonDecode(body);
+          if (data is List && data.isNotEmpty) {
+            final nested = data[0]?[2]?[0]?[0];
+            if (nested is List && nested.length > 13) {
+              final vd = nested[13]?.toString();
+              if (vd != null && vd.isNotEmpty) {
+                _cachedVisitorData = vd;
+                _visitorDataFetchedAt = DateTime.now();
+                return vd;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      // Fallback 3: extract visitorData from YouTube home page if visitor_id fails.
       try {
         final res = await _httpClient
             .get(
@@ -210,7 +380,7 @@ class YouTubeMusicService {
           }
         }
       } catch (_) {}
-      return _cachedVisitorData;
+      return forceRefresh ? null : _cachedVisitorData;
     }
 
     final pending = fetch().whenComplete(() {
@@ -372,6 +542,7 @@ class YouTubeMusicService {
   }
 
   /// Searches YouTube for tracks and scores candidates when [expectedTitle] / [expectedArtist] are given.
+  /// Retries once on transient failures and falls back to YouTube Music `WEB_REMIX` search when needed.
   Future<List<TrackSourceCandidate>> searchCandidates(
     String query, {
     String? expectedTitle,
@@ -379,44 +550,188 @@ class YouTubeMusicService {
     int expectedDurationSeconds = 0,
     int limit = 8,
   }) async {
-    final searchList = await _yt.search.search(query).timeout(const Duration(seconds: 15));
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+
+    List<TrackSourceCandidate> candidates = const [];
+    Object? primaryErr;
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final searchList = await _yt.search
+            .search(trimmed)
+            .timeout(const Duration(seconds: 12));
+        final parsed = <TrackSourceCandidate>[];
+        for (final video in searchList) {
+          final durationSec = video.duration?.inSeconds ?? 0;
+          if (durationSec > 0 && durationSec < 30) continue;
+
+          final lowerTitle = video.title.toLowerCase();
+          final lowerAuthor = video.author.toLowerCase();
+          final isTopicOrOfficial = lowerAuthor.endsWith('- topic') ||
+              lowerTitle.contains('official audio') ||
+              lowerTitle.contains('provided to youtube');
+
+          final score = _scoreCandidate(
+            candidateTitle: lowerTitle,
+            candidateAuthor: lowerAuthor,
+            candidateDuration: durationSec,
+            expectedTitle: expectedTitle?.toLowerCase() ?? trimmed.toLowerCase(),
+            expectedArtist: expectedArtist?.toLowerCase() ?? '',
+            expectedDuration: expectedDurationSeconds,
+            isOfficial: isTopicOrOfficial,
+          );
+
+          parsed.add(
+            TrackSourceCandidate(
+              videoId: video.id.value,
+              title: video.title,
+              channelName: video.author,
+              durationSeconds: durationSec,
+              thumbnailUrl: video.thumbnails.highResUrl,
+              isOfficialAudio: isTopicOrOfficial,
+              matchScore: score,
+            ),
+          );
+          if (parsed.length >= limit) break;
+        }
+        candidates = parsed;
+        if (candidates.isNotEmpty) break;
+      } catch (e) {
+        primaryErr = e;
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+      }
+    }
+
+    if (candidates.isEmpty) {
+      try {
+        candidates = await _searchViaYouTubeMusicApi(
+          trimmed,
+          expectedTitle: expectedTitle,
+          expectedArtist: expectedArtist,
+          expectedDurationSeconds: expectedDurationSeconds,
+          limit: limit,
+        );
+      } catch (e) {
+        if (primaryErr != null) {
+          debugPrint('[OffbeatYT] YT Music fallback search failed: $e');
+        }
+      }
+    }
+
+    if (candidates.isEmpty && primaryErr != null) {
+      throw primaryErr;
+    }
+
+    final sorted = List<TrackSourceCandidate>.of(candidates)
+      ..sort((a, b) => b.matchScore.compareTo(a.matchScore));
+    return sorted;
+  }
+
+  Future<List<TrackSourceCandidate>> _searchViaYouTubeMusicApi(
+    String query, {
+    String? expectedTitle,
+    String? expectedArtist,
+    int expectedDurationSeconds = 0,
+    int limit = 8,
+  }) async {
+    final res = await _httpClient
+        .post(
+          Uri.parse(
+            'https://music.youtube.com/youtubei/v1/search?prettyPrint=false',
+          ),
+          headers: const {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+          },
+          body: jsonEncode({
+            'context': const {
+              'client': {
+                'clientName': 'WEB_REMIX',
+                'clientVersion': '1.20250312.01.00',
+                'hl': 'en',
+                'gl': 'US',
+              },
+            },
+            'query': query,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw StateError('YT Music search failed (HTTP ${res.statusCode})');
+    }
+    final decoded = jsonDecode(res.body);
+    if (decoded is! Map<String, dynamic>) return const [];
+    final tracks = parseYouTubeMusicSearchResponse(decoded, limit: limit * 2);
     final candidates = <TrackSourceCandidate>[];
-
-    for (final video in searchList.take(limit)) {
-      final durationSec = video.duration?.inSeconds ?? 0;
-      if (durationSec > 0 && durationSec < 30) continue;
-
-      final lowerTitle = video.title.toLowerCase();
-      final lowerAuthor = video.author.toLowerCase();
-      final isTopicOrOfficial = lowerAuthor.endsWith('- topic') ||
-          lowerTitle.contains('official audio') ||
-          lowerTitle.contains('provided to youtube');
-
+    for (final t in tracks) {
+      final vid = t.youtubeVideoId;
+      if (vid == null || vid.isEmpty) continue;
+      if (t.durationSeconds > 0 && t.durationSeconds < 30) continue;
       final score = _scoreCandidate(
-        candidateTitle: lowerTitle,
-        candidateAuthor: lowerAuthor,
-        candidateDuration: durationSec,
+        candidateTitle: t.title.toLowerCase(),
+        candidateAuthor: t.artist.toLowerCase(),
+        candidateDuration: t.durationSeconds,
         expectedTitle: expectedTitle?.toLowerCase() ?? query.toLowerCase(),
         expectedArtist: expectedArtist?.toLowerCase() ?? '',
         expectedDuration: expectedDurationSeconds,
-        isOfficial: isTopicOrOfficial,
+        isOfficial: true,
       );
-
       candidates.add(
         TrackSourceCandidate(
-          videoId: video.id.value,
-          title: video.title,
-          channelName: video.author,
-          durationSeconds: durationSec,
-          thumbnailUrl: video.thumbnails.highResUrl,
-          isOfficialAudio: isTopicOrOfficial,
+          videoId: vid,
+          title: t.title,
+          channelName: t.artist,
+          durationSeconds: t.durationSeconds,
+          thumbnailUrl: t.artworkUrl ?? 'https://i.ytimg.com/vi/$vid/hqdefault.jpg',
+          isOfficialAudio: true,
           matchScore: score,
         ),
       );
+      if (candidates.length >= limit) break;
+    }
+    return candidates;
+  }
+
+  /// Parses YouTube Music `WEB_REMIX` search response into playable [Track] items.
+  @visibleForTesting
+  static List<Track> parseYouTubeMusicSearchResponse(
+    Map<String, dynamic> root, {
+    int limit = 12,
+  }) {
+    final results = <Track>[];
+    final seen = <String>{};
+
+    void scan(dynamic node) {
+      if (results.length >= limit) return;
+      if (node is Map<String, dynamic>) {
+        final item = node['musicResponsiveListItemRenderer'];
+        if (item is Map<String, dynamic>) {
+          final parsed = _parseYouTubeMusicListItem(item);
+          if (parsed != null &&
+              parsed.youtubeVideoId != null &&
+              seen.add(parsed.youtubeVideoId!)) {
+            results.add(parsed);
+          }
+          return;
+        }
+        for (final value in node.values) {
+          if (results.length >= limit) return;
+          scan(value);
+        }
+      } else if (node is List) {
+        for (final entry in node) {
+          if (results.length >= limit) return;
+          scan(entry);
+        }
+      }
     }
 
-    candidates.sort((a, b) => b.matchScore.compareTo(a.matchScore));
-    return candidates;
+    scan(root['contents']);
+    return results;
   }
 
   /// Searches and returns direct [Track] items for discovery & search screens.
@@ -443,15 +758,34 @@ class YouTubeMusicService {
     if (track.youtubeVideoId != null && track.youtubeVideoId!.isNotEmpty) {
       return track;
     }
-    final query = '${track.title} ${track.artist} audio'.trim();
-    final candidates = await searchCandidates(
-      query,
-      expectedTitle: track.title,
-      expectedArtist: track.artist,
-      expectedDurationSeconds: track.durationSeconds,
-      limit: 6,
-    );
+    final cleanTitle = track.displayTitle.trim().isNotEmpty
+        ? track.displayTitle.trim()
+        : track.title.trim();
+    final queries = <String>[
+      '$cleanTitle ${track.artist} audio'.trim(),
+      '$cleanTitle ${track.artist}'.trim(),
+    ];
+    List<TrackSourceCandidate> candidates = const [];
+    Object? lastErr;
+    for (final query in queries.toSet()) {
+      try {
+        final found = await searchCandidates(
+          query,
+          expectedTitle: cleanTitle,
+          expectedArtist: track.artist,
+          expectedDurationSeconds: track.durationSeconds,
+          limit: 8,
+        );
+        if (found.isNotEmpty) {
+          candidates = found;
+          break;
+        }
+      } catch (e) {
+        lastErr = e;
+      }
+    }
     if (candidates.isEmpty) {
+      if (lastErr != null) throw lastErr;
       throw StateError('No YouTube Music match found for "${track.title}".');
     }
     final best = candidates.first;
@@ -480,43 +814,69 @@ class YouTubeMusicService {
   }
 
   /// Returns ordered stream candidates across YouTube API clients so downloads and playback
-  /// can automatically fall back if one client lacks Opus 251 or returns HTTP 403.
+  /// can automatically fall back if one client lacks Opus 251, returns `LOGIN_REQUIRED`, or hits HTTP 403.
   Future<List<ResolvedAudioStream>> getAudioStreamCandidates(
     String videoId, {
     AudioQualityTier qualityTier = AudioQualityTier.medium,
   }) async {
     var visitorData = await _getVisitorData();
-    final attempts = <({
+    var refreshedVisitorData = false;
+    final now = DateTime.now();
+
+    final baseOrder = <String>['visionOs', 'androidVr', 'androidSdkless', 'ios'];
+    final orderedLabels = <String>[
+      if (_lastWinningClient != null && baseOrder.contains(_lastWinningClient))
+        _lastWinningClient!,
+      ...baseOrder.where((l) => l != _lastWinningClient),
+    ];
+    // Move temporarily cooled-down clients to the end while keeping them as last resort.
+    final healthyLabels = orderedLabels.where((l) {
+      final until = _clientCooldownUntil[l];
+      return until == null || now.isAfter(until);
+    }).toList();
+    final cooledLabels = orderedLabels.where((l) {
+      final until = _clientCooldownUntil[l];
+      return until != null && !now.isAfter(until);
+    }).toList();
+    final finalOrder = [...healthyLabels, ...cooledLabels];
+
+    ({
       String label,
-      List<YoutubeApiClient>? clients,
+      List<YoutubeApiClient> clients,
       bool requireWatchPage,
       Map<String, String> headers,
-    })>[
-      (
-        label: 'visionOs',
-        clients: [buildVisionOsClient(visitorData)],
-        requireWatchPage: false,
-        headers: visionOsClientHeaders,
-      ),
-      (
-        label: 'androidVr',
-        clients: [YoutubeApiClient.androidVr],
-        requireWatchPage: false,
-        headers: androidVrClientHeaders,
-      ),
-      (
-        label: 'androidSdkless',
-        clients: [YoutubeApiClient.androidSdkless],
-        requireWatchPage: false,
-        headers: androidClientHeaders,
-      ),
-      (
-        label: 'ios',
-        clients: [YoutubeApiClient.ios],
-        requireWatchPage: false,
-        headers: iosClientHeaders,
-      ),
-    ];
+    }) buildAttempt(String label, String? vd) {
+      switch (label) {
+        case 'visionOs':
+          return (
+            label: 'visionOs',
+            clients: [buildVisionOsClient(vd)],
+            requireWatchPage: false,
+            headers: visionOsClientHeaders,
+          );
+        case 'androidVr':
+          return (
+            label: 'androidVr',
+            clients: [buildAndroidVrClient(vd)],
+            requireWatchPage: false,
+            headers: androidVrClientHeaders,
+          );
+        case 'androidSdkless':
+          return (
+            label: 'androidSdkless',
+            clients: [buildAndroidSdklessClient(vd)],
+            requireWatchPage: false,
+            headers: androidClientHeaders,
+          );
+        default:
+          return (
+            label: 'ios',
+            clients: [YoutubeApiClient.ios],
+            requireWatchPage: false,
+            headers: iosClientHeaders,
+          );
+      }
+    }
 
     final verifiedOpus = <ResolvedAudioStream>[];
     final verifiedAudio = <ResolvedAudioStream>[];
@@ -525,7 +885,7 @@ class YouTubeMusicService {
     final muxedCandidates = <ResolvedAudioStream>[];
     Object? lastError;
 
-    Future<bool> evaluateClient(
+    Future<({bool stopEarly, bool allForbidden})> evaluateClient(
       String label,
       List<YoutubeApiClient>? clients,
       bool requireWatchPage,
@@ -540,7 +900,7 @@ class YouTubeMusicService {
           .timeout(const Duration(seconds: 12));
       if (candidateManifest.audioOnly.isEmpty &&
           candidateManifest.muxed.isEmpty) {
-        return false;
+        return (stopEarly: false, allForbidden: false);
       }
 
       if (candidateManifest.audioOnly.isNotEmpty) {
@@ -552,22 +912,24 @@ class YouTubeMusicService {
         );
         final candidatesToProbe = <ResolvedAudioStream>[primary];
 
-        // Always keep an AAC fallback from the same manifest when OPUS is primary
-        // so players that cannot decode WebM/OPUS switch immediately without extra calls.
-        if (primary.codecLabel == 'OPUS') {
-          final aacFallback = selectStreamFromManifest(
-            videoId,
-            candidateManifest,
-            qualityTier: AudioQualityTier.medium,
-            headers: headers,
-          );
-          if (aacFallback.streamUrl != primary.streamUrl) {
-            candidatesToProbe.add(aacFallback);
-          }
+        // Keep an alternate-codec fallback (OPUS <-> AAC) from the same manifest
+        // so players/devices that reject or 403 one codec switch immediately.
+        final altTier = primary.codecLabel == 'OPUS'
+            ? AudioQualityTier.medium
+            : AudioQualityTier.high;
+        final altFallback = selectStreamFromManifest(
+          videoId,
+          candidateManifest,
+          qualityTier: altTier,
+          headers: headers,
+        );
+        if (altFallback.streamUrl != primary.streamUrl) {
+          candidatesToProbe.add(altFallback);
         }
 
         var foundVerifiedOpus = false;
         var foundVerifiedAac = false;
+        var forbiddenCount = 0;
         for (final resolved in candidatesToProbe) {
           final probeStatus = await _probeFullStreamAccess(resolved);
           debugPrint(
@@ -575,6 +937,7 @@ class YouTubeMusicService {
             'bytes=${resolved.totalBytes} probe=$probeStatus',
           );
           if (probeStatus == _StreamProbeResult.forbidden) {
+            forbiddenCount++;
             blockedAudio.add(resolved);
             continue;
           }
@@ -590,10 +953,20 @@ class YouTubeMusicService {
             unverifiedAudio.add(resolved);
           }
         }
-        if (foundVerifiedOpus || (qualityTier != AudioQualityTier.high && foundVerifiedAac)) {
-          return true;
+        final hasVerified = foundVerifiedOpus || foundVerifiedAac;
+        if (hasVerified) {
+          _recordClientSuccess(label);
+        } else if (forbiddenCount == candidatesToProbe.length) {
+          _recordClientFailure(label);
         }
-        return false;
+        if (foundVerifiedOpus ||
+            (qualityTier != AudioQualityTier.high && foundVerifiedAac)) {
+          return (stopEarly: true, allForbidden: false);
+        }
+        return (
+          stopEarly: false,
+          allForbidden: forbiddenCount == candidatesToProbe.length,
+        );
       }
 
       final muxed = selectStreamFromManifest(
@@ -603,37 +976,70 @@ class YouTubeMusicService {
         headers: headers,
       );
       muxedCandidates.add(muxed);
-      return false;
+      return (stopEarly: false, allForbidden: false);
     }
 
-    for (final attempt in attempts) {
+    for (final label in finalOrder) {
+      final attempt = buildAttempt(label, visitorData);
       try {
-        final stopEarly = await evaluateClient(
+        final result = await evaluateClient(
           attempt.label,
           attempt.clients,
           attempt.requireWatchPage,
           attempt.headers,
         );
-        if (stopEarly) break;
-      } catch (e) {
-        debugPrint('[OffbeatYT] $videoId client=${attempt.label} error=$e');
-        lastError = e;
-        // If cached visitorData went stale for visionOs, refresh once and retry immediately.
-        if (attempt.label == 'visionOs') {
+        if (result.stopEarly) break;
+        // If visionOs returned only 403-blocked streams, refresh visitorData once and retry.
+        if (result.allForbidden &&
+            attempt.label == 'visionOs' &&
+            !refreshedVisitorData) {
+          refreshedVisitorData = true;
           final freshVd = await _getVisitorData(forceRefresh: true);
           if (freshVd != null && freshVd.isNotEmpty && freshVd != visitorData) {
             visitorData = freshVd;
             try {
-              final stopEarly = await evaluateClient(
+              final retryResult = await evaluateClient(
                 'visionOs_refreshed',
                 [buildVisionOsClient(freshVd)],
                 false,
                 visionOsClientHeaders,
               );
-              if (stopEarly) break;
+              if (retryResult.stopEarly) break;
             } catch (retryErr) {
               debugPrint(
                 '[OffbeatYT] $videoId client=visionOs_refreshed error=$retryErr',
+              );
+              lastError = retryErr;
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[OffbeatYT] $videoId client=${attempt.label} error=$e');
+        lastError = e;
+        _recordClientFailure(attempt.label);
+
+        final errLower = e.toString().toLowerCase();
+        final looksBotOrUnplayable = errLower.contains('unplayable') ||
+            errLower.contains('login_required') ||
+            errLower.contains('not a bot') ||
+            errLower.contains('403');
+        if (looksBotOrUnplayable && !refreshedVisitorData) {
+          refreshedVisitorData = true;
+          final freshVd = await _getVisitorData(forceRefresh: true);
+          if (freshVd != null && freshVd.isNotEmpty && freshVd != visitorData) {
+            visitorData = freshVd;
+            try {
+              final refreshedAttempt = buildAttempt(attempt.label, freshVd);
+              final retryResult = await evaluateClient(
+                '${attempt.label}_refreshed',
+                refreshedAttempt.clients,
+                refreshedAttempt.requireWatchPage,
+                refreshedAttempt.headers,
+              );
+              if (retryResult.stopEarly) break;
+            } catch (retryErr) {
+              debugPrint(
+                '[OffbeatYT] $videoId client=${attempt.label}_refreshed error=$retryErr',
               );
               lastError = retryErr;
             }
@@ -650,6 +1056,8 @@ class YouTubeMusicService {
       ...blockedAudio,
     ];
     if (combined.isEmpty) {
+      // Clear visitorData so the next song starts with a fresh session token.
+      invalidateVisitorData();
       throw lastError ??
           StateError('No playable streams available for video $videoId');
     }
@@ -790,30 +1198,49 @@ class YouTubeMusicService {
     }
   }
 
-  /// Streams raw bytes in resilient 2MB Range chunks with retry and backoff to prevent socket drops
-  /// and transient YouTube 403/429 failures. Uses a shared keep-alive HTTP client.
+  /// Streams raw bytes in resilient Range chunks with retry, backoff, and integrity checks
+  /// to prevent socket drops, silent corruption, and transient YouTube 403/429 failures.
   Stream<List<int>> openDirectByteStream(ResolvedAudioStream stream) async* {
     const chunkSize = 2 * 1024 * 1024;
+    const smallChunkSize = 1024 * 1024;
     final uri = Uri.parse(stream.streamUrl);
-    final isAndroidClientUrl = uri.queryParameters['c'] == 'ANDROID';
+    final clientParam = (uri.queryParameters['c'] ?? '').toUpperCase();
+    final preferRangeHeader = clientParam == 'ANDROID' ||
+        clientParam == 'ANDROID_VR' ||
+        clientParam == 'ANDROID_MUSIC' ||
+        clientParam == 'IOS';
 
     if (stream.totalBytes <= 0) {
-      final req = http.Request('GET', uri)..headers.addAll(stream.headers);
-      final response =
-          await _httpClient.send(req).timeout(const Duration(seconds: 25));
-      if (response.statusCode != 200 && response.statusCode != 206) {
-        throw StateError('Download failed (HTTP ${response.statusCode})');
+      Object? lastErr;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final req = http.Request('GET', uri)..headers.addAll(stream.headers);
+          final response =
+              await _httpClient.send(req).timeout(const Duration(seconds: 30));
+          if (response.statusCode != 200 && response.statusCode != 206) {
+            final sub = response.stream.listen((_) {});
+            await sub.cancel();
+            throw StateError('Download failed (HTTP ${response.statusCode})');
+          }
+          await for (final chunk in response.stream) {
+            yield chunk;
+          }
+          return;
+        } catch (e) {
+          lastErr = e;
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+          }
+        }
       }
-      await for (final chunk in response.stream) {
-        yield chunk;
-      }
-      return;
+      throw lastErr ?? StateError('Download failed.');
     }
 
     var offset = 0;
+    var activeChunkSize = chunkSize;
     while (offset < stream.totalBytes) {
-      final end = (offset + chunkSize - 1) < stream.totalBytes
-          ? (offset + chunkSize - 1)
+      final end = (offset + activeChunkSize - 1) < stream.totalBytes
+          ? (offset + activeChunkSize - 1)
           : (stream.totalBytes - 1);
 
       List<int>? chunkBytes;
@@ -821,7 +1248,7 @@ class YouTubeMusicService {
       for (var attempt = 0; attempt < 3; attempt++) {
         try {
           // Alternate between query `range=` and HTTP `Range` header if the first attempt hits 403.
-          final useRangeHeader = isAndroidClientUrl || attempt >= 1;
+          final useRangeHeader = preferRangeHeader || attempt >= 1;
           final Uri requestUri;
           final Map<String, String> requestHeaders;
           if (useRangeHeader) {
@@ -843,13 +1270,27 @@ class YouTubeMusicService {
           final res = await _httpClient
               .get(requestUri, headers: requestHeaders)
               .timeout(const Duration(seconds: 25));
-          if (res.statusCode == 200 || res.statusCode == 206) {
-            chunkBytes = res.bodyBytes;
+          if (res.statusCode == 206 || (res.statusCode == 200 && offset == 0)) {
+            if (res.bodyBytes.isNotEmpty) {
+              chunkBytes = res.bodyBytes;
+              break;
+            }
+            lastErr = StateError('Empty audio chunk received.');
+          } else if (res.statusCode == 200 && offset > 0) {
+            // Proxy/CDN ignored Range and returned the full file from byte 0; never corrupt the output.
+            lastErr = StateError('Server ignored byte range at offset $offset.');
+          } else if (res.statusCode == 416) {
+            // If we already reached totalBytes, finish cleanly; otherwise abort this stream.
+            if (offset >= stream.totalBytes) {
+              return;
+            }
+            lastErr = StateError('Download range error (HTTP 416)');
             break;
-          }
-          lastErr = StateError('Download failed (HTTP ${res.statusCode})');
-          if (res.statusCode == 404 || res.statusCode == 410) {
-            break;
+          } else {
+            lastErr = StateError('Download failed (HTTP ${res.statusCode})');
+            if (res.statusCode == 404 || res.statusCode == 410) {
+              break;
+            }
           }
           if (attempt < 2) {
             await Future<void>.delayed(
@@ -858,6 +1299,8 @@ class YouTubeMusicService {
           }
         } catch (e) {
           lastErr = e;
+          // Drop down to 1MB chunks on timeout or transport reset for shaky connections.
+          activeChunkSize = smallChunkSize;
           if (attempt < 2) {
             await Future<void>.delayed(
               Duration(milliseconds: 500 * (attempt + 1)),
@@ -872,11 +1315,20 @@ class YouTubeMusicService {
           final response =
               await _httpClient.send(req).timeout(const Duration(seconds: 30));
           if (response.statusCode == 200 || response.statusCode == 206) {
+            var fallbackReceived = 0;
             await for (final chunk in response.stream) {
+              fallbackReceived += chunk.length;
               yield chunk;
+            }
+            if (fallbackReceived < stream.totalBytes) {
+              throw StateError(
+                'Incomplete download ($fallbackReceived / ${stream.totalBytes} bytes).',
+              );
             }
             return;
           }
+          final sub = response.stream.listen((_) {});
+          await sub.cancel();
           lastErr = StateError('Download failed (HTTP ${response.statusCode})');
         }
         throw lastErr ?? StateError('Connection interrupted while downloading.');
@@ -1931,7 +2383,12 @@ class _YouTubeStreamFixHttpClient extends http.BaseClient {
         }
       }
 
-      final status = res.statusCode == 206 ? 200 : res.statusCode;
+      final status = (res.statusCode == 206 || res.statusCode == 403)
+          ? 200
+          : res.statusCode;
+      if (res.statusCode == 403) {
+        outHeaders['x-offbeat-probe-status'] = '403';
+      }
       return http.StreamedResponse(
         const Stream<List<int>>.empty(),
         status,

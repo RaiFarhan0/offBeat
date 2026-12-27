@@ -2087,6 +2087,236 @@ https://example.com/midnight.mp3
       expect(lib.syncState.handoffPositionSeconds, 140);
     });
   });
+
+  group('Toyota reliability: YouTube recovery, stream integrity & error formatting', () {
+    test('formatUserFriendlyError turns raw YouTube/network failures into clear messages', () {
+      expect(
+        YouTubeMusicService.formatUserFriendlyError(
+          Exception("VideoUnplayableException: Video 'iv7lcUkFVSc' is unplayable. Streams are not available for this video."),
+        ),
+        contains('unavailable'),
+      );
+      expect(
+        YouTubeMusicService.formatUserFriendlyError(
+          Exception("LOGIN_REQUIRED: Sign in to confirm you're not a bot"),
+        ),
+        contains('temporarily blocked'),
+      );
+      expect(
+        YouTubeMusicService.formatUserFriendlyError(Exception('TimeoutException after 15s')),
+        contains('timed out'),
+      );
+      expect(
+        YouTubeMusicService.formatUserFriendlyError(Exception('Download failed (HTTP 429)')),
+        contains('rate-limiting'),
+      );
+      expect(
+        YouTubeMusicService.formatUserFriendlyError(StateError('Incomplete download (1024 / 4096 bytes).')),
+        contains('ended early'),
+      );
+    });
+
+    test('buildVisionOsClient attaches matching User-Agent and visitorData headers', () {
+      final client = YouTubeMusicService.buildVisionOsClient('vd_abc');
+      expect(client.headers['User-Agent'], YouTubeMusicService.visionOsClientHeaders['User-Agent']);
+      expect(client.headers['X-Goog-Visitor-Id'], 'vd_abc');
+      expect(client.headers['X-YouTube-Client-Name'], '101');
+    });
+
+    test('getAudioStreamCandidates refreshes visitorData when VISIONOS returns 403-blocked streams', () async {
+      var visitorCalls = 0;
+      final seenVds = <String>[];
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path.contains('/youtubei/v1/visitor_id')) {
+          visitorCalls++;
+          return http.Response(
+            jsonEncode({
+              'responseContext': {'visitorData': 'vd_$visitorCalls'},
+            }),
+            200,
+            request: request,
+          );
+        }
+
+        if (request.url.path.contains('/youtubei/v1/player')) {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final client = (body['context'] as Map<String, dynamic>)['client']
+              as Map<String, dynamic>;
+          if (client['clientName'] == 'VISIONOS') {
+            final vd = (client['visitorData'] ?? '').toString();
+            seenVds.add(vd);
+            final idTag = vd == 'vd_1' ? 'bad' : 'good';
+            return http.Response(
+              jsonEncode({
+                'playabilityStatus': {'status': 'OK'},
+                'streamingData': {
+                  'adaptiveFormats': [
+                    {
+                      'itag': 251,
+                      'url': 'https://rr1---sn-test.googlevideo.com/videoplayback?id=$idTag&c=VISIONOS',
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160 * 1024,
+                      'contentLength': '3456789',
+                      'audioQuality': 'AUDIO_QUALITY_MEDIUM',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'playabilityStatus': {'status': 'LOGIN_REQUIRED'},
+            }),
+            200,
+            request: request,
+          );
+        }
+
+        if (request.url.host.endsWith('googlevideo.com')) {
+          final isBad = request.url.queryParameters['id'] == 'bad';
+          if (isBad) {
+            return http.Response('forbidden', 403, request: request);
+          }
+          return http.Response.bytes(
+            [0],
+            206,
+            request: request,
+            headers: {'content-range': 'bytes 0-0/3456789'},
+          );
+        }
+        return http.Response('not found', 404, request: request);
+      });
+
+      final yt = YouTubeMusicService(client: mockClient);
+      final streams = await yt.getAudioStreamCandidates(
+        'iv7lcUkFVSc',
+        qualityTier: AudioQualityTier.high,
+      );
+      expect(visitorCalls, greaterThanOrEqualTo(2));
+      expect(seenVds, containsAll(['vd_1', 'vd_2']));
+      expect(streams.first.streamUrl, contains('id=good'));
+      yt.dispose();
+    });
+
+    test('openDirectByteStream rejects HTTP 200 full-body response on offset > 0 to avoid corruption', () async {
+      final chunk1 = List<int>.filled(2 * 1024 * 1024, 7);
+      final mockClient = MockClient((req) async {
+        final rangeHdr = req.headers['Range'] ?? '';
+        final rangeQ = req.url.queryParameters['range'] ?? '';
+        if (rangeHdr.startsWith('bytes=0-') || rangeQ.startsWith('0-')) {
+          return http.Response.bytes(chunk1, 206);
+        }
+        // Misbehaving proxy ignores Range and returns 200 on offset > 0.
+        return http.Response.bytes(List<int>.filled(100, 9), 200);
+      });
+
+      final yt = YouTubeMusicService(client: mockClient);
+      final fakeInfo = AudioOnlyStreamInfo.fromJson({
+        'videoId': {'value': 'dX3k_QDnzHE'},
+        'tag': 251,
+        'url': 'https://rr1.googlevideo.com/videoplayback?c=VISIONOS',
+        'container': {'name': 'webm'},
+        'size': {'totalBytes': chunk1.length + 512},
+        'bitrate': {'bitsPerSecond': 160000},
+        'audioCodec': 'opus',
+        'qualityLabel': 'audio',
+        'fragments': <dynamic>[],
+        'codec': 'audio/webm',
+        'audioTrack': null,
+      });
+      final stream = ResolvedAudioStream(
+        videoId: 'dX3k_QDnzHE',
+        streamUrl: 'https://rr1.googlevideo.com/videoplayback?c=VISIONOS',
+        codecLabel: 'OPUS',
+        fileExtension: 'webm',
+        bitrateKbps: 160,
+        totalBytes: chunk1.length + 512,
+        streamInfo: fakeInfo,
+      );
+
+      expect(
+        () async {
+          await for (final _ in yt.openDirectByteStream(stream)) {}
+        },
+        throwsA(isA<StateError>()),
+      );
+      yt.dispose();
+    });
+
+    test('parseYouTubeMusicSearchResponse extracts songs from WEB_REMIX search payload', () {
+      final payload = {
+        'contents': {
+          'tabbedSearchResultsRenderer': {
+            'tabs': [
+              {
+                'tabRenderer': {
+                  'content': {
+                    'sectionListRenderer': {
+                      'contents': [
+                        {
+                          'musicShelfRenderer': {
+                            'contents': [
+                              {
+                                'musicResponsiveListItemRenderer': {
+                                  'playlistItemData': {'videoId': 'abc123XYZ99'},
+                                  'flexColumns': [
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'O Re Piya'},
+                                          ],
+                                        },
+                                      },
+                                    },
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'Rahat Fateh Ali Khan • Aaja Nachle'},
+                                          ],
+                                        },
+                                      },
+                                    },
+                                  ],
+                                  'fixedColumns': [
+                                    {
+                                      'musicResponsiveListItemFixedColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': '6:19'},
+                                          ],
+                                        },
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      };
+
+      final tracks = YouTubeMusicService.parseYouTubeMusicSearchResponse(payload);
+      expect(tracks, hasLength(1));
+      expect(tracks.first.youtubeVideoId, 'abc123XYZ99');
+      expect(tracks.first.title, 'O Re Piya');
+      expect(tracks.first.artist, 'Rahat Fateh Ali Khan');
+      expect(tracks.first.durationSeconds, 379);
+    });
+  });
 }
 
 class _FakeCloudSyncService extends CloudSyncService {

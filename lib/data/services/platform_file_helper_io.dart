@@ -103,6 +103,19 @@ class PlatformFileHelper {
       }
       await sink.flush();
       await sink.close();
+
+      if (received <= 0) {
+        throw StateError('Empty audio stream received.');
+      }
+      if (totalBytes > 0 && received < totalBytes) {
+        throw StateError(
+          'Incomplete download ($received / $totalBytes bytes).',
+        );
+      }
+      if (totalBytes <= 0 && received < 16 * 1024) {
+        throw StateError('Incomplete download ($received bytes).');
+      }
+
       final finalFile = File(targetPath);
       if (await finalFile.exists()) {
         await finalFile.delete();
@@ -111,10 +124,14 @@ class PlatformFileHelper {
       onProgress(1.0);
       return received;
     } catch (e) {
-      await sink.close();
-      if (await tempFile.exists()) {
-        await tempFile.delete();
-      }
+      try {
+        await sink.close();
+      } catch (_) {}
+      try {
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      } catch (_) {}
       rethrow;
     }
   }

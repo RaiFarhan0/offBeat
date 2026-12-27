@@ -163,8 +163,34 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   bool _batchDownloadCancelled = false;
+  int _activeDownloads = 0;
+  static const int _maxConcurrentDownloads = 2;
+  final List<Completer<void>> _downloadWaiters = [];
   final Map<String, Track> _queuedDownloadTrackMap = {};
   final Map<String, AudioQualityTier?> _queuedDownloadTierMap = {};
+
+  bool get hasActiveDownloads => _downloadTasks.values.any(
+        (t) => t.status == DownloadStatus.downloading,
+      );
+
+  Future<void> _acquireDownloadSlot() async {
+    if (_activeDownloads < _maxConcurrentDownloads) {
+      _activeDownloads++;
+      return;
+    }
+    final waiter = Completer<void>();
+    _downloadWaiters.add(waiter);
+    await waiter.future;
+  }
+
+  void _releaseDownloadSlot() {
+    if (_downloadWaiters.isNotEmpty) {
+      final next = _downloadWaiters.removeAt(0);
+      next.complete();
+    } else if (_activeDownloads > 0) {
+      _activeDownloads--;
+    }
+  }
 
   String _lastFmApiKey = '';
   String _lastFmApiSecret = '';
@@ -1477,7 +1503,7 @@ class LibraryViewModel extends ChangeNotifier {
         if (_batchDownloadCancelled) break;
         final enriched = _enrichTrack(track);
         if (!enriched.isOfflineReady) {
-          await downloadTrack(enriched);
+          await downloadTrack(enriched, respectBatchCancel: true);
         }
       }
     }
@@ -1853,11 +1879,13 @@ class LibraryViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Downloads a single track's audio stream with throttled progress updates,
-  /// automatic fallback & transient retry, and background lyrics caching.
+  /// Downloads a single track's audio stream with bounded concurrency,
+  /// throttled progress updates, exponential retry backoff, alternate-source fallback,
+  /// and background lyrics caching.
   Future<void> downloadTrack(
     Track rawTrack, {
     AudioQualityTier? qualityTierOverride,
+    bool respectBatchCancel = false,
   }) async {
     if (!PlatformFileHelper.supportsLocalFilesystem) {
       _statusMessage = 'Offline file downloads work on Android & Windows desktop.';
@@ -1878,171 +1906,203 @@ class LibraryViewModel extends ChangeNotifier {
     );
     notifyListeners();
 
-    final tier = qualityTierOverride ?? _qualityTier;
-    const maxAttempts = 2;
-    Object? lastOverallError;
+    bool isCancelled() => respectBatchCancel && _batchDownloadCancelled;
 
-    for (var pass = 0; pass < maxAttempts; pass++) {
-      try {
-        if (pass > 0) {
+    await _acquireDownloadSlot();
+    try {
+      if (isCancelled()) {
+        _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: 'Download cancelled.',
+        );
+        notifyListeners();
+        return;
+      }
+
+      final tier = qualityTierOverride ?? _qualityTier;
+      const maxAttempts = 3;
+      Object? lastOverallError;
+
+      for (var pass = 0; pass < maxAttempts; pass++) {
+        try {
+          if (pass > 0) {
+            _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
+              progress: 0.0,
+              status: DownloadStatus.downloading,
+              clearError: true,
+            );
+            notifyListeners();
+            // Refresh YouTube visitorData before retry passes so a stale/flagged token cannot repeat.
+            _youtube.invalidateVisitorData();
+            final backoffMs = pass == 1 ? 1200 : 2600;
+            await Future<void>.delayed(Duration(milliseconds: backoffMs));
+            if (isCancelled()) {
+              throw StateError('Download cancelled.');
+            }
+          }
+
+          final resolvedTrack = await _youtube.resolveBestMatch(track);
+          final primaryVideoId = resolvedTrack.youtubeVideoId!;
+          final dirPath = await PlatformFileHelper.getDownloadsDirectoryPath();
+          final safeId = track.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+          final previousPath = track.localPath;
+
+          ResolvedAudioStream? winningStream;
+          String winningVideoId = primaryVideoId;
+          String targetPath = '';
+          var bytesWritten = 0;
+          Object? lastDownloadError;
+          var lastReportedProgress = -1.0;
+          var lastReportedAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+          void reportProgress(double progress) {
+            final now = DateTime.now();
+            final delta = (progress - lastReportedProgress).abs();
+            final elapsedMs = now.difference(lastReportedAt).inMilliseconds;
+            if (progress < 1.0 && delta < 0.02 && elapsedMs < 200) {
+              return;
+            }
+            lastReportedProgress = progress;
+            lastReportedAt = now;
+            final current = _downloadTasks[track.id];
+            if (current == null || current.status != DownloadStatus.downloading) {
+              return;
+            }
+            _downloadTasks[track.id] = current.copyWith(
+              progress: progress,
+              status: DownloadStatus.downloading,
+            );
+            notifyListeners();
+          }
+
+          Future<bool> tryVideoId(String vid) async {
+            try {
+              final candidates = await _youtube.getAudioStreamCandidates(
+                vid,
+                qualityTier: tier,
+              );
+              for (final streamData in candidates) {
+                if (isCancelled()) return false;
+                final ext = streamData.fileExtension;
+                final candidatePath = '$dirPath/$safeId.$ext';
+                try {
+                  bytesWritten = await PlatformFileHelper.writeStreamToFile(
+                    byteStream: _youtube.openDirectByteStream(streamData),
+                    targetPath: candidatePath,
+                    totalBytes: streamData.totalBytes,
+                    onProgress: reportProgress,
+                  );
+                  winningStream = streamData;
+                  winningVideoId = vid;
+                  targetPath = candidatePath;
+                  return true;
+                } catch (e) {
+                  lastDownloadError = e;
+                }
+              }
+            } catch (e) {
+              lastDownloadError = e;
+            }
+            return false;
+          }
+
+          // Try the primary match first; only search alternatives if it fails (avoids YT throttling).
+          final primaryOk = await tryVideoId(primaryVideoId);
+          if (!primaryOk && !isCancelled()) {
+            final triedIds = <String>{primaryVideoId};
+            final cleanTitle = track.displayTitle.trim().isNotEmpty
+                ? track.displayTitle.trim()
+                : track.title.trim();
+            final fallbackQueries = <String>{
+              '$cleanTitle ${track.artist} audio'.trim(),
+              '$cleanTitle ${track.artist}'.trim(),
+              cleanTitle,
+            };
+            var triedAltCount = 0;
+            const maxAltVideos = 8;
+            for (final query in fallbackQueries) {
+              if (winningStream != null ||
+                  isCancelled() ||
+                  triedAltCount >= maxAltVideos) {
+                break;
+              }
+              try {
+                final alts = await _youtube.searchCandidates(
+                  query,
+                  expectedTitle: cleanTitle,
+                  expectedArtist: track.artist,
+                  expectedDurationSeconds: track.durationSeconds,
+                  limit: 8,
+                );
+                for (final alt in alts) {
+                  if (isCancelled() || triedAltCount >= maxAltVideos) break;
+                  if (!triedIds.add(alt.videoId)) continue;
+                  triedAltCount++;
+                  if (await tryVideoId(alt.videoId)) break;
+                }
+              } catch (_) {}
+            }
+          }
+
+          if (winningStream == null) {
+            throw lastDownloadError ??
+                StateError('Unable to download audio stream for "${track.title}".');
+          }
+
+          if (previousPath != null &&
+              previousPath.isNotEmpty &&
+              previousPath != targetPath) {
+            try {
+              await PlatformFileHelper.deleteFile(previousPath);
+            } catch (_) {}
+          }
+
+          if (winningVideoId != primaryVideoId) {
+            unawaited(saveRematchedSource(track, winningVideoId));
+          }
+
+          final offlineTrack = resolvedTrack.copyWith(
+            youtubeVideoId: winningVideoId,
+            localPath: targetPath,
+            sourceType: TrackSourceType.offline,
+            codecLabel: winningStream!.codecLabel,
+            bitrateKbps: winningStream!.bitrateKbps,
+            fileSizeBytes: bytesWritten,
+          );
+
+          _downloadedTracks.removeWhere((d) => d.id == offlineTrack.id);
+          _downloadedTracks.insert(0, offlineTrack);
+          _rebuildDownloadedIndex();
           _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
-            progress: 0.0,
-            status: DownloadStatus.downloading,
+            progress: 1.0,
+            status: DownloadStatus.completed,
             clearError: true,
           );
           notifyListeners();
-          await Future<void>.delayed(const Duration(milliseconds: 1400));
-          if (_batchDownloadCancelled) {
-            throw StateError('Download cancelled.');
-          }
+          await _storage.saveDownloadedTracks(_downloadedTracks);
+
+          // Fetch synced lyrics in the background after marking Done so 100% never hangs.
+          unawaited(_cacheOfflineLyricsInBackground(offlineTrack));
+          return;
+        } catch (e) {
+          lastOverallError = e;
+          if (isCancelled()) break;
         }
-
-        final resolvedTrack = await _youtube.resolveBestMatch(track);
-        final primaryVideoId = resolvedTrack.youtubeVideoId!;
-        final dirPath = await PlatformFileHelper.getDownloadsDirectoryPath();
-        final safeId = track.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-        final previousPath = track.localPath;
-
-        ResolvedAudioStream? winningStream;
-        String winningVideoId = primaryVideoId;
-        String targetPath = '';
-        var bytesWritten = 0;
-        Object? lastDownloadError;
-        var lastReportedProgress = -1.0;
-        var lastReportedAt = DateTime.fromMillisecondsSinceEpoch(0);
-
-        void reportProgress(double progress) {
-          final now = DateTime.now();
-          final delta = (progress - lastReportedProgress).abs();
-          final elapsedMs = now.difference(lastReportedAt).inMilliseconds;
-          if (progress < 1.0 && delta < 0.02 && elapsedMs < 200) {
-            return;
-          }
-          lastReportedProgress = progress;
-          lastReportedAt = now;
-          final current = _downloadTasks[track.id];
-          if (current == null || current.status != DownloadStatus.downloading) {
-            return;
-          }
-          _downloadTasks[track.id] = current.copyWith(
-            progress: progress,
-            status: DownloadStatus.downloading,
-          );
-          notifyListeners();
-        }
-
-        Future<bool> tryVideoId(String vid) async {
-          try {
-            final candidates = await _youtube.getAudioStreamCandidates(
-              vid,
-              qualityTier: tier,
-            );
-            for (final streamData in candidates) {
-              final ext = streamData.fileExtension;
-              final candidatePath = '$dirPath/$safeId.$ext';
-              try {
-                bytesWritten = await PlatformFileHelper.writeStreamToFile(
-                  byteStream: _youtube.openDirectByteStream(streamData),
-                  targetPath: candidatePath,
-                  totalBytes: streamData.totalBytes,
-                  onProgress: reportProgress,
-                );
-                winningStream = streamData;
-                winningVideoId = vid;
-                targetPath = candidatePath;
-                return true;
-              } catch (e) {
-                lastDownloadError = e;
-              }
-            }
-          } catch (e) {
-            lastDownloadError = e;
-          }
-          return false;
-        }
-
-        // Try the primary match first; only search alternatives if it fails (avoids YT throttling).
-        final primaryOk = await tryVideoId(primaryVideoId);
-        if (!primaryOk && !_batchDownloadCancelled) {
-          final triedIds = <String>{primaryVideoId};
-          final fallbackQueries = <String>[
-            '${track.title} ${track.artist}',
-            '${track.title} ${track.artist} audio',
-          ];
-          for (final query in fallbackQueries) {
-            if (winningStream != null || _batchDownloadCancelled) break;
-            try {
-              final alts = await _youtube.searchCandidates(
-                query,
-                expectedTitle: track.title,
-                expectedArtist: track.artist,
-                expectedDurationSeconds: track.durationSeconds,
-                limit: 6,
-              );
-              for (final alt in alts) {
-                if (_batchDownloadCancelled) break;
-                if (!triedIds.add(alt.videoId)) continue;
-                if (await tryVideoId(alt.videoId)) break;
-              }
-            } catch (_) {}
-          }
-        }
-
-        if (winningStream == null) {
-          throw lastDownloadError ??
-              StateError('Unable to download audio stream for "${track.title}".');
-        }
-
-        if (previousPath != null &&
-            previousPath.isNotEmpty &&
-            previousPath != targetPath) {
-          try {
-            await PlatformFileHelper.deleteFile(previousPath);
-          } catch (_) {}
-        }
-
-        final offlineTrack = resolvedTrack.copyWith(
-          youtubeVideoId: winningVideoId,
-          localPath: targetPath,
-          sourceType: TrackSourceType.offline,
-          codecLabel: winningStream!.codecLabel,
-          bitrateKbps: winningStream!.bitrateKbps,
-          fileSizeBytes: bytesWritten,
-        );
-
-        _downloadedTracks.removeWhere((d) => d.id == offlineTrack.id);
-        _downloadedTracks.insert(0, offlineTrack);
-        _rebuildDownloadedIndex();
-        _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
-          progress: 1.0,
-          status: DownloadStatus.completed,
-          clearError: true,
-        );
-        notifyListeners();
-        await _storage.saveDownloadedTracks(_downloadedTracks);
-
-        // Fetch synced lyrics in the background after marking Done so 100% never hangs.
-        unawaited(_cacheOfflineLyricsInBackground(offlineTrack));
-        return;
-      } catch (e) {
-        lastOverallError = e;
-        if (_batchDownloadCancelled) break;
       }
-    }
 
-    final rawErr = (lastOverallError ?? 'Download failed')
-        .toString()
-        .replaceFirst('Bad state: ', '')
-        .replaceAll(RegExp(r',?\s*uri=https?://\S+'), '');
-    final cleanErr = rawErr.contains('VideoUnplayableException')
-        ? 'Source unavailable on YouTube. Use Switch Source or Retry.'
-        : rawErr;
-    _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
-      status: DownloadStatus.failed,
-      errorMessage: cleanErr,
-    );
-    _statusMessage = 'Download failed: $cleanErr';
-    notifyListeners();
+      final cleanErr = YouTubeMusicService.formatUserFriendlyError(
+        lastOverallError ?? 'Download failed',
+        fallback: 'Download failed. Tap Retry to try again.',
+      );
+      _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
+        status: DownloadStatus.failed,
+        errorMessage: cleanErr,
+      );
+      _statusMessage = 'Download failed: $cleanErr';
+      notifyListeners();
+    } finally {
+      _releaseDownloadSlot();
+    }
   }
 
   Future<void> _cacheOfflineLyricsInBackground(Track offlineTrack) async {
@@ -2089,7 +2149,11 @@ class LibraryViewModel extends ChangeNotifier {
     try {
       for (final track in targets) {
         if (_batchDownloadCancelled) break;
-        await downloadTrack(track, qualityTierOverride: AudioQualityTier.high);
+        await downloadTrack(
+          track,
+          qualityTierOverride: AudioQualityTier.high,
+          respectBatchCancel: true,
+        );
         final latest = _downloadedTracks.cast<Track?>().firstWhere(
               (d) => d?.id == track.id,
               orElse: () => null,
@@ -2119,7 +2183,7 @@ class LibraryViewModel extends ChangeNotifier {
           if (_batchDownloadCancelled) break;
         }
         startedAny = true;
-        await downloadTrack(enriched);
+        await downloadTrack(enriched, respectBatchCancel: true);
       }
     }
   }

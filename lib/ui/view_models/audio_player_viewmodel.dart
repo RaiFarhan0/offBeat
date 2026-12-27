@@ -202,9 +202,12 @@ class AudioPlayerViewModel extends ChangeNotifier {
   Timer? _preloadTimer;
   Timer? _autoRadioTimer;
   int _loadRequestId = 0;
+  int _autoRecoveryAttempts = 0;
+  bool _isRecoveringPlayback = false;
   DateTime? _lastLocalPlaybackAt;
   DateTime? get lastLocalPlaybackAt => _lastLocalPlaybackAt;
   static const Duration _streamCacheTtl = Duration(minutes: 15);
+  static const int _maxAutoRecoveryAttempts = 2;
 
   bool _isLoadStale(int requestId) => requestId != _loadRequestId;
 
@@ -429,9 +432,23 @@ class AudioPlayerViewModel extends ChangeNotifier {
           notifyListeners();
         },
         onError: (Object e, StackTrace _) {
+          final track = currentTrack;
+          if (track != null &&
+              !_library.offlineMode &&
+              !_isRecoveringPlayback &&
+              _autoRecoveryAttempts < _maxAutoRecoveryAttempts) {
+            final vid = track.youtubeVideoId;
+            if (vid != null && vid.isNotEmpty) {
+              _preloadedStreams.remove(vid);
+            }
+            _autoRecoveryAttempts++;
+            _isRecoveringPlayback = true;
+            unawaited(_recoverFromStreamError(track, e));
+            return;
+          }
           _isLoadingTrack = false;
           _isPlaying = false;
-          _playbackError = e.toString().replaceFirst('Bad state: ', '');
+          _playbackError = YouTubeMusicService.formatUserFriendlyError(e);
           notifyListeners();
         },
       ),
@@ -1132,11 +1149,18 @@ class AudioPlayerViewModel extends ChangeNotifier {
     await _loadAndPlayCurrent(startAt: startAt);
   }
 
-  Future<void> _loadAndPlayCurrent({Duration? startAt}) async {
+  Future<void> _loadAndPlayCurrent({
+    Duration? startAt,
+    bool resetRecoveryBudget = true,
+  }) async {
     final track = currentTrack;
     if (track == null) return;
 
     final requestId = ++_loadRequestId;
+    if (resetRecoveryBudget) {
+      _autoRecoveryAttempts = 0;
+    }
+    _isRecoveringPlayback = false;
     _isLoadingTrack = true;
     _restoredSourcePending = false;
     _playbackError = null;
@@ -1161,18 +1185,33 @@ class AudioPlayerViewModel extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final hasLocalFile = track.localPath != null &&
-          await PlatformFileHelper.fileExists(track.localPath!);
+      final localPath = track.localPath;
+      final hasLocalFile = localPath != null &&
+          localPath.isNotEmpty &&
+          await PlatformFileHelper.fileExists(localPath) &&
+          await PlatformFileHelper.fileSize(localPath) >= 1024;
       if (_isLoadStale(requestId)) return;
 
+      var loadedLocal = false;
       if (hasLocalFile) {
-        await _setAudioSourceWithEffectFallback(
-          AudioSource.file(track.localPath!),
-          initialPosition: startAt,
-        );
-      } else if (_library.offlineMode) {
-        throw StateError('Offline Mode is on — download this track first.');
-      } else {
+        try {
+          await _setAudioSourceWithEffectFallback(
+            AudioSource.file(localPath),
+            initialPosition: startAt,
+          );
+          loadedLocal = true;
+        } catch (localErr) {
+          if (_library.offlineMode) rethrow;
+          debugPrint(
+            '[OffbeatPlayer] Local file failed for ${track.id}, falling back to stream: $localErr',
+          );
+        }
+      }
+
+      if (!loadedLocal) {
+        if (_library.offlineMode) {
+          throw StateError('Offline Mode is on — download this track first.');
+        }
         final playedVideoId = await _resolveAndLoadStream(
           track,
           initialPosition: startAt,
@@ -1213,16 +1252,17 @@ class AudioPlayerViewModel extends ChangeNotifier {
           !_androidEffectsUnsupported &&
           isAndroidEffectInitError(e)) {
         _fallbackToPlainAndroidPlayer();
-        await _loadAndPlayCurrent(startAt: startAt);
+        await _loadAndPlayCurrent(
+          startAt: startAt,
+          resetRecoveryBudget: resetRecoveryBudget,
+        );
         return;
       }
       try {
         await _player.stop();
       } catch (_) {}
       _isPlaying = false;
-      _playbackError = e is TimeoutException
-          ? 'Stream timed out. Tap Play or switch source to retry.'
-          : e.toString().replaceFirst('Bad state: ', '');
+      _playbackError = YouTubeMusicService.formatUserFriendlyError(e);
     } finally {
       if (!_isLoadStale(requestId)) {
         _isLoadingTrack = false;
@@ -1231,13 +1271,51 @@ class AudioPlayerViewModel extends ChangeNotifier {
     }
   }
 
+  /// Automatically re-resolves a fresh stream or alternative video match after a mid-stream error.
+  Future<void> _recoverFromStreamError(Track track, Object originalError) async {
+    final resumeAt = _position;
+    final vid = track.youtubeVideoId;
+    debugPrint(
+      '[OffbeatPlayer] Auto-recovering ${track.id} (attempt $_autoRecoveryAttempts/$_maxAutoRecoveryAttempts) at $resumeAt: $originalError',
+    );
+    try {
+      await _player.stop();
+    } catch (_) {}
+    if (vid != null && vid.isNotEmpty) {
+      _preloadedStreams.remove(vid);
+    }
+    await Future<void>.delayed(
+      Duration(milliseconds: 500 * _autoRecoveryAttempts),
+    );
+    if (currentTrack?.id != track.id) {
+      _isRecoveringPlayback = false;
+      return;
+    }
+    await _loadAndPlayCurrent(
+      startAt: resumeAt,
+      resetRecoveryBudget: false,
+    );
+  }
+
+  /// Manually retries the current track from its last position with a fresh YouTube resolution.
+  Future<void> retryCurrentTrack() async {
+    final track = currentTrack;
+    if (track == null) return;
+    final vid = track.youtubeVideoId;
+    if (vid != null && vid.isNotEmpty) {
+      _preloadedStreams.remove(vid);
+    }
+    _youtube.invalidateVisitorData();
+    await _loadAndPlayCurrent(startAt: _position);
+  }
+
   /// Triggers `just_audio` playback without awaiting its pause/completion Future.
   void _startPlayback(int requestId) {
     unawaited(
       _player.play().catchError((Object e) {
         if (_isLoadStale(requestId)) return;
         _isPlaying = false;
-        _playbackError = e.toString().replaceFirst('Bad state: ', '');
+        _playbackError = YouTubeMusicService.formatUserFriendlyError(e);
         notifyListeners();
       }),
     );
@@ -1267,33 +1345,63 @@ class AudioPlayerViewModel extends ChangeNotifier {
       if (requestId != null && _isLoadStale(requestId)) {
         return primaryId;
       }
-      // Automatically try up to 2 alternative YouTube matches if the primary video fails.
-      final candidates = await _youtube.searchCandidates(
-        '${track.title} ${track.artist}',
-        expectedTitle: track.title,
-        expectedArtist: track.artist,
-        expectedDurationSeconds: track.durationSeconds,
-        limit: 4,
-      );
+      // Try multiple queries & up to 5 alternative YouTube matches if the primary video fails.
+      final cleanTitle = track.displayTitle.trim().isNotEmpty
+          ? track.displayTitle.trim()
+          : track.title.trim();
+      final fallbackQueries = <String>{
+        '$cleanTitle ${track.artist} audio'.trim(),
+        '$cleanTitle ${track.artist}'.trim(),
+        cleanTitle,
+      };
+      final triedIds = <String>{primaryId};
       var triedAlternatives = 0;
-      for (final cand in candidates) {
+      const maxAlternatives = 5;
+
+      for (final query in fallbackQueries) {
+        if (triedAlternatives >= maxAlternatives) break;
         if (requestId != null && _isLoadStale(requestId)) {
           return primaryId;
         }
-        if (cand.videoId == primaryId) continue;
-        triedAlternatives++;
+        List<TrackSourceCandidate> candidates = const [];
         try {
-          final fallbackTrack = resolved.copyWith(youtubeVideoId: cand.videoId);
-          _queue[_currentIndex] = fallbackTrack;
-          await _loadVideoIdIntoPlayer(
-            fallbackTrack,
-            cand.videoId,
-            initialPosition: initialPosition,
-            requestId: requestId,
+          candidates = await _youtube.searchCandidates(
+            query,
+            expectedTitle: cleanTitle,
+            expectedArtist: track.artist,
+            expectedDurationSeconds: track.durationSeconds,
+            limit: 8,
           );
-          return cand.videoId;
-        } catch (_) {}
-        if (triedAlternatives >= 2) break;
+        } catch (searchErr) {
+          debugPrint('[OffbeatPlayer] Fallback search "$query" failed: $searchErr');
+          continue;
+        }
+        for (final cand in candidates) {
+          if (requestId != null && _isLoadStale(requestId)) {
+            return primaryId;
+          }
+          if (!triedIds.add(cand.videoId)) continue;
+          triedAlternatives++;
+          try {
+            final fallbackTrack = resolved.copyWith(
+              youtubeVideoId: cand.videoId,
+              durationSeconds: resolved.durationSeconds > 0
+                  ? resolved.durationSeconds
+                  : cand.durationSeconds,
+            );
+            await _loadVideoIdIntoPlayer(
+              fallbackTrack,
+              cand.videoId,
+              initialPosition: initialPosition,
+              requestId: requestId,
+            );
+            // Commit and persist the working source so future plays never hit the dead video again.
+            _queue[_currentIndex] = fallbackTrack;
+            unawaited(_library.saveRematchedSource(track, cand.videoId));
+            return cand.videoId;
+          } catch (_) {}
+          if (triedAlternatives >= maxAlternatives) break;
+        }
       }
       rethrow;
     }
@@ -1331,7 +1439,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
             headers: (kIsWeb || _isWindows) ? null : preloaded.headers,
           ),
           initialPosition: initialPosition,
-          timeout: const Duration(seconds: 12),
+          timeout: const Duration(seconds: 15),
         );
         return;
       } catch (_) {
@@ -1346,11 +1454,6 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
     Future<void> tryPlayStream(ResolvedAudioStream stream) async {
       if (requestId != null && _isLoadStale(requestId)) return;
-      final updatedTrack = baseTrack.copyWith(
-        codecLabel: stream.codecLabel,
-        bitrateKbps: stream.bitrateKbps,
-      );
-      _queue[_currentIndex] = updatedTrack;
       final resolvedUrl = rewriteWebAudioUrl(stream.streamUrl, stream.headers);
       final headers = (kIsWeb || _isWindows) ? null : stream.headers;
       await _setAudioSourceWithEffectFallback(
@@ -1359,8 +1462,13 @@ class AudioPlayerViewModel extends ChangeNotifier {
           headers: headers,
         ),
         initialPosition: initialPosition,
-        timeout: const Duration(seconds: 12),
+        timeout: const Duration(seconds: 15),
       );
+      final updatedTrack = baseTrack.copyWith(
+        codecLabel: stream.codecLabel,
+        bitrateKbps: stream.bitrateKbps,
+      );
+      _queue[_currentIndex] = updatedTrack;
     }
 
     // Windows Media Foundation plays AAC/M4A reliably and without stalling; prefer it over WebM/OPUS on Windows.
@@ -1373,8 +1481,10 @@ class AudioPlayerViewModel extends ChangeNotifier {
     );
 
     Object? lastErr;
-    for (final stream in candidates.take(4)) {
+    var triedAac = false;
+    for (final stream in candidates) {
       if (requestId != null && _isLoadStale(requestId)) return;
+      if (stream.codecLabel != 'OPUS') triedAac = true;
       try {
         await tryPlayStream(stream);
         _preloadedStreams[videoId] = (
@@ -1393,8 +1503,9 @@ class AudioPlayerViewModel extends ChangeNotifier {
       }
     }
 
-    // If High tier (OPUS/WebM) failed to load in the platform player, fall back to AAC M4A.
-    if (_library.qualityTier == AudioQualityTier.high &&
+    // If only OPUS/WebM candidates were returned and failed to decode, try AAC M4A explicitly.
+    if (!triedAac &&
+        _library.qualityTier == AudioQualityTier.high &&
         (requestId == null || !_isLoadStale(requestId))) {
       try {
         final aacFallback = await _youtube.getAudioStream(
@@ -1402,6 +1513,13 @@ class AudioPlayerViewModel extends ChangeNotifier {
           qualityTier: AudioQualityTier.medium,
         );
         await tryPlayStream(aacFallback);
+        _preloadedStreams[videoId] = (
+          url: aacFallback.streamUrl,
+          headers: aacFallback.headers,
+          codec: aacFallback.codecLabel,
+          kbps: aacFallback.bitrateKbps,
+          cachedAt: DateTime.now(),
+        );
         return;
       } catch (e) {
         lastErr = e;
@@ -1413,10 +1531,18 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
   Future<void> togglePlayPause() async {
     if (_queue.isEmpty) return;
+    if (_isLoadingTrack && _playbackError == null) {
+      return;
+    }
     if (_restoredSourcePending ||
         _player.processingState == ProcessingState.idle ||
         (_playbackError != null && !_player.playing)) {
       await _loadAndPlayCurrent(startAt: _position);
+      return;
+    }
+    if (_player.processingState == ProcessingState.completed) {
+      await _player.seek(Duration.zero);
+      unawaited(_player.play().catchError((_) {}));
       return;
     }
     if (_player.playing) {
@@ -1632,6 +1758,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
   Future<void> _preloadNextTrack() async {
     if (_currentIndex + 1 >= _queue.length) return;
+    if (_library.hasActiveDownloads) return;
     final next = _queue[_currentIndex + 1];
     if (next.isOfflineReady || _library.offlineMode) return;
     try {
