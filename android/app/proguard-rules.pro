@@ -1,10 +1,12 @@
 # Flutter & plugin keep rules for release R8 minification
--keep class io.flutter.app.** { *; }
--keep class io.flutter.plugin.** { *; }
--keep class io.flutter.util.** { *; }
--keep class io.flutter.view.** { *; }
--keep class io.flutter.** { *; }
+# (Flutter Gradle Plugin automatically includes its base embedding rules;
+#  avoid keeping all of io.flutter.** so optional deferred-component classes can shrink.)
 -keep class io.flutter.plugins.** { *; }
+
+# Suppress optional Google Play Core references from Flutter deferred components
+-dontwarn com.google.android.play.core.splitcompat.**
+-dontwarn com.google.android.play.core.splitinstall.**
+-dontwarn com.google.android.play.core.tasks.**
 
 # Keep offBeat native activities, widget provider, and JS/method-channel surfaces
 -keep class com.offbeat.offbeat.MainActivity { *; }
