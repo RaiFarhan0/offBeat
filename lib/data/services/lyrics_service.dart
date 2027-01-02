@@ -50,32 +50,58 @@ class LyricsService {
           .timeout(const Duration(seconds: 10));
 
       if (searchRes.statusCode == 200) {
-        final list = (jsonDecode(searchRes.body) as List<dynamic>)
-            .whereType<Map<String, dynamic>>()
-            .toList();
+        final decoded = jsonDecode(utf8.decode(searchRes.bodyBytes));
+        final rawList = decoded is List
+            ? decoded.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList()
+            : const <Map<String, dynamic>>[];
 
-        if (list.isNotEmpty) {
+        final expTitle = cleanTitle.toLowerCase();
+        final expArtist = cleanArtist.toLowerCase();
+        final matchingList = rawList.where((item) {
+          final t = (item['trackName'] ?? item['name'] ?? '').toString().toLowerCase();
+          final a = (item['artistName'] ?? '').toString().toLowerCase();
+          final d = (item['duration'] as num?)?.toInt() ?? 0;
+          final titleOk = expTitle.isEmpty ||
+              t.contains(expTitle) ||
+              expTitle.contains(t);
+          final artistOk = expArtist.isEmpty ||
+              a.contains(expArtist) ||
+              expArtist.contains(a);
+          final durOk = track.durationSeconds <= 0 ||
+              d <= 0 ||
+              (d - track.durationSeconds).abs() <= 25;
+          final hasText =
+              ((item['syncedLyrics'] as String?)?.trim().isNotEmpty ?? false) ||
+              ((item['plainLyrics'] as String?)?.trim().isNotEmpty ?? false);
+          return hasText && titleOk && (artistOk || durOk);
+        }).toList();
+
+        if (matchingList.isNotEmpty) {
           // Prefer a candidate that has syncedLyrics AND is NOT in Devanagari Hindi.
-          final originalDevanagari = list.cast<Map<String, dynamic>?>().firstWhere(
-                (item) {
-                  final s = (item?['syncedLyrics'] ?? item?['plainLyrics']) as String?;
-                  return s != null && DevanagariTransliterator.containsDevanagari(s);
-                },
-                orElse: () => null,
-              );
+          final originalDevanagari =
+              matchingList.cast<Map<String, dynamic>?>().firstWhere(
+                    (item) {
+                      final s = (item?['syncedLyrics'] ?? item?['plainLyrics'])
+                          as String?;
+                      return s != null &&
+                          DevanagariTransliterator.containsDevanagari(s);
+                    },
+                    orElse: () => null,
+                  );
           final altOriginal = originalDevanagari != null
               ? _extractRawLines(originalDevanagari, track.durationSeconds)
               : null;
 
-          final romanSynced = list.cast<Map<String, dynamic>?>().firstWhere(
-                (item) {
-                  final s = item?['syncedLyrics'] as String?;
-                  return s != null &&
-                      s.trim().isNotEmpty &&
-                      !DevanagariTransliterator.containsDevanagari(s);
-                },
-                orElse: () => null,
-              );
+          final romanSynced =
+              matchingList.cast<Map<String, dynamic>?>().firstWhere(
+                    (item) {
+                      final s = item?['syncedLyrics'] as String?;
+                      return s != null &&
+                          s.trim().isNotEmpty &&
+                          !DevanagariTransliterator.containsDevanagari(s);
+                    },
+                    orElse: () => null,
+                  );
           if (romanSynced != null) {
             return _extractFromPayload(
               romanSynced,
@@ -85,15 +111,16 @@ class LyricsService {
           }
 
           // Next prefer plain Romanized/English lyrics over Devanagari.
-          final romanPlain = list.cast<Map<String, dynamic>?>().firstWhere(
-                (item) {
-                  final pl = item?['plainLyrics'] as String?;
-                  return pl != null &&
-                      pl.trim().isNotEmpty &&
-                      !DevanagariTransliterator.containsDevanagari(pl);
-                },
-                orElse: () => null,
-              );
+          final romanPlain =
+              matchingList.cast<Map<String, dynamic>?>().firstWhere(
+                    (item) {
+                      final pl = item?['plainLyrics'] as String?;
+                      return pl != null &&
+                          pl.trim().isNotEmpty &&
+                          !DevanagariTransliterator.containsDevanagari(pl);
+                    },
+                    orElse: () => null,
+                  );
           if (romanPlain != null) {
             return _extractFromPayload(
               romanPlain,
@@ -102,12 +129,12 @@ class LyricsService {
             );
           }
 
-          // Fallback: take first result and transliterate Devanagari -> Roman.
-          return _extractFromPayload(list.first, track.durationSeconds);
+          // Fallback: take first matching result and transliterate Devanagari -> Roman.
+          return _extractFromPayload(matchingList.first, track.durationSeconds);
         }
       }
 
-      // 2. Exact /get fallback if /search returned empty.
+      // 2. Exact /get fallback if /search returned empty or non-matching hits.
       final uri = Uri.parse('$_baseUrl/get').replace(
         queryParameters: {
           'track_name': cleanTitle,
@@ -121,8 +148,13 @@ class LyricsService {
           .get(uri, headers: const {'User-Agent': 'OffbeatMusicPlayer/1.0'})
           .timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        return _extractFromPayload(data, track.durationSeconds);
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map) {
+          return _extractFromPayload(
+            Map<String, dynamic>.from(decoded),
+            track.durationSeconds,
+          );
+        }
       }
     } catch (_) {
       // Fail silently on network errors so offline playback is unaffected.
@@ -135,6 +167,8 @@ class LyricsService {
       hasAlternateScript: false,
     );
   }
+
+  void dispose() => _client.close();
 
   List<LyricLine> _extractRawLines(Map<String, dynamic> data, int durationSeconds) {
     final synced = data['syncedLyrics'] as String?;
@@ -211,10 +245,8 @@ class LyricsService {
         .replaceAll(RegExp(r'\s*\((?:Official|Lyric|Audio|Video|Prod\.?).*?\)', caseSensitive: false), '')
         .replaceAll(RegExp(r'\s*\[.*?\]'), '')
         .replaceAll(RegExp(r'\s*\|\s*.*$'), '')
+        .replaceAll(RegExp(r'\s*-\s*Topic$', caseSensitive: false), '')
         .trim();
-    if (cleaned.contains(' - ')) {
-      cleaned = cleaned.split(' - ').last.trim();
-    }
     return cleaned;
   }
 }

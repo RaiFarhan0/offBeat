@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android:
@@ -46,21 +46,27 @@ jobs:
             exit 1
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > android/offbeat-release.jks
-          cat > android/key.properties <<EOF
-          storePassword=$KEYSTORE_PASSWORD
-          keyPassword=$KEY_PASSWORD
-          keyAlias=$KEY_ALIAS
-          storeFile=offbeat-release.jks
-          EOF
+          python3 - <<'PY'
+          import os
+          def esc(val):
+              return val.replace("\\", "\\\\").replace(":", "\\:").replace("=", "\\=").replace("\n", "")
+          with open("android/key.properties", "w", encoding="utf-8") as f:
+              f.write(f"storePassword={esc(os.environ['KEYSTORE_PASSWORD'])}\n")
+              f.write(f"keyPassword={esc(os.environ['KEY_PASSWORD'])}\n")
+              f.write(f"keyAlias={esc(os.environ['KEY_ALIAS'])}\n")
+              f.write("storeFile=offbeat-release.jks\n")
+          PY
 
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build signed release APK
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          RAW_TAG="${GITHUB_REF_NAME:-1.0.0}"
+          RAW_TAG="${INPUT_TAG:-${GITHUB_REF_NAME:-1.0.0}}"
           BUILD_NAME="${RAW_TAG#v}"
-          if ! echo "$BUILD_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then
+          if ! echo "$BUILD_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
             BUILD_NAME="1.0.0"
           fi
           BUILD_NUMBER=$((10 + GITHUB_RUN_NUMBER))
@@ -72,8 +78,10 @@ jobs:
         run: rm -f android/offbeat-release.jks android/key.properties
 
       - name: Rename APK artifact
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          VERSION="${GITHUB_REF_NAME:-latest}"
+          VERSION="${INPUT_TAG:-${GITHUB_REF_NAME:-latest}}"
           cp build/app/outputs/flutter-apk/app-release.apk "Offbeat-Android-${VERSION}.apk"
 
       - name: Upload Android APK artifact
@@ -100,18 +108,22 @@ jobs:
 
       - name: Build Windows release
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          $rawTag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "1.0.0" }
+          $rawTag = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "1.0.0" }
           $buildName = $rawTag.TrimStart('v')
-          if ($buildName -notmatch '^\d+\.\d+\.\d+') { $buildName = "1.0.0" }
+          if ($buildName -notmatch '^\d+\.\d+\.\d+([+-][0-9A-Za-z.-]+)?$') { $buildName = "1.0.0" }
           $buildNumber = 10 + [int]$env:GITHUB_RUN_NUMBER
           Write-Host "Building Windows version ${buildName}+${buildNumber}"
           flutter build windows --release --build-name=$buildName --build-number=$buildNumber
 
       - name: Package Windows release zip
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "latest" }
+          $version = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "latest" }
           $outZip = "Offbeat-Windows-${version}.zip"
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath $outZip -Force
 
@@ -125,7 +137,9 @@ jobs:
     name: Publish GitHub Release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -136,6 +150,7 @@ jobs:
       - name: Create Release and attach builds
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
           generate_release_notes: true
           files: |
             dist/Offbeat-Android-*.apk

@@ -47,6 +47,13 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
   }
 
   Future<void> _loadAlbum() async {
+    if (widget.library.offlineMode) {
+      setState(() {
+        _error = 'Offline Mode is on — connect to the internet to load this album.';
+        _loading = false;
+      });
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -61,7 +68,7 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = 'Could not connect to load album tracks.';
         _loading = false;
       });
     }
@@ -185,35 +192,80 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
                         ),
                         const SizedBox(height: 16),
                         if (tracks.isNotEmpty)
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              FilledButton.icon(
-                                onPressed: () => widget.player.playTrack(
-                                  tracks.first,
-                                  queueContext: tracks,
-                                ),
-                                icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                                label: const Text('Play Album'),
-                              ),
-                              const SizedBox(width: 10),
-                              FilledButton.tonalIcon(
-                                onPressed: () {
-                                  for (final t in tracks) {
-                                    widget.library.downloadTrack(t);
-                                  }
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        'Downloading ${tracks.length} tracks...',
-                                      ),
+                          Builder(
+                            builder: (_) {
+                              final enrichedTracks = tracks
+                                  .map(widget.library.enrichTrack)
+                                  .toList(growable: false);
+                              final allOffline = enrichedTracks.every(
+                                (t) =>
+                                    t.isOfflineReady ||
+                                    t.sourceType == TrackSourceType.local,
+                              );
+                              final pendingCount = enrichedTracks
+                                  .where(
+                                    (t) =>
+                                        !t.isOfflineReady &&
+                                        t.sourceType != TrackSourceType.local,
+                                  )
+                                  .length;
+                              return Wrap(
+                                alignment: WrapAlignment.center,
+                                spacing: 10,
+                                runSpacing: 10,
+                                children: [
+                                  FilledButton.icon(
+                                    onPressed: () => widget.player.playTrack(
+                                      enrichedTracks.first,
+                                      queueContext: enrichedTracks,
                                     ),
-                                  );
-                                },
-                                icon: const Icon(Icons.download_rounded, size: 18),
-                                label: const Text('Save Offline'),
-                              ),
-                            ],
+                                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                                    label: const Text('Play Album'),
+                                  ),
+                                  FilledButton.tonalIcon(
+                                    onPressed: allOffline
+                                        ? null
+                                        : () {
+                                            if (widget.library.offlineMode) {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                const SnackBar(
+                                                  content: Text(
+                                                    'Offline Mode is on — go online to save tracks.',
+                                                  ),
+                                                ),
+                                              );
+                                              return;
+                                            }
+                                            for (final t in enrichedTracks) {
+                                              if (!t.isOfflineReady &&
+                                                  t.sourceType !=
+                                                      TrackSourceType.local) {
+                                                widget.library.downloadTrack(t);
+                                              }
+                                            }
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  'Downloading $pendingCount track(s)...',
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                    icon: Icon(
+                                      allOffline
+                                          ? Icons.offline_pin_rounded
+                                          : Icons.download_rounded,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      allOffline ? 'Saved Offline' : 'Save Offline',
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                       ],
                     ),
@@ -232,10 +284,21 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
                     child: Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
-                        child: Text(
-                          'Could not load album tracks.\n$_error',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: p.mutedInk),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _error!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: p.mutedInk),
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton.tonalIcon(
+                              onPressed: _loadAlbum,
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Retry'),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -298,7 +361,7 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        track.title,
+                                        track.displayTitle,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
@@ -334,6 +397,9 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
                                   ),
                                 ),
                                 IconButton(
+                                  tooltip: track.isOfflineReady
+                                      ? 'Saved offline'
+                                      : 'Save offline',
                                   icon: Icon(
                                     track.isOfflineReady
                                         ? Icons.offline_pin_rounded
@@ -343,8 +409,10 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
                                         ? p.accent
                                         : p.mutedInk,
                                   ),
-                                  onPressed: () =>
-                                      widget.library.downloadTrack(track),
+                                  onPressed: track.isOfflineReady
+                                      ? null
+                                      : () =>
+                                          widget.library.downloadTrack(track),
                                 ),
                               ],
                             ),
@@ -371,6 +439,7 @@ class _BackCircleButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     return IconButton.filledTonal(
+      tooltip: 'Back',
       onPressed: onTap,
       style: IconButton.styleFrom(
         backgroundColor: p.secondary,

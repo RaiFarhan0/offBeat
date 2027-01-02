@@ -33,7 +33,7 @@ Future<void> main() async {
           androidNotificationChannelName: 'offBeat Playback',
           androidNotificationOngoing: true,
           androidShowNotificationBadge: true,
-          androidNotificationIcon: 'mipmap/ic_launcher',
+          androidNotificationIcon: 'drawable/ic_stat_offbeat',
         ),
       );
     } catch (_) {}
@@ -91,7 +91,13 @@ class _OffbeatAppState extends State<OffbeatApp> with WidgetsBindingObserver {
     );
     _library.addListener(_onTopLevelStateChanged);
     _player.addListener(_onTopLevelStateChanged);
-    _library.initialize().then((_) => _player.syncDspSettings());
+    _library.initialize().then((_) {
+      if (mounted) {
+        unawaited(_player.syncDspSettings());
+      }
+    }).catchError((Object e) {
+      debugPrint('[Offbeat] Library init error: $e');
+    });
   }
 
   void _onTopLevelStateChanged() {
@@ -146,6 +152,8 @@ class _OffbeatAppState extends State<OffbeatApp> with WidgetsBindingObserver {
     _library.flushPlayStats();
     _player.dispose();
     _library.dispose();
+    _lyrics.dispose();
+    _sponsorBlock.dispose();
     _youtube.dispose();
     _lastFm.dispose();
     _metadata.dispose();
@@ -207,6 +215,7 @@ class _OffbeatAppState extends State<OffbeatApp> with WidgetsBindingObserver {
               : AnimatedBuilder(
                   animation: Listenable.merge([_library, _player]),
                   builder: (context, _) => AppShell(
+                    key: ValueKey('shell_$_initialTabIndex'),
                     library: _library,
                     player: _player,
                     youtube: _youtube,

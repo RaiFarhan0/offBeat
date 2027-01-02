@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 
@@ -59,6 +61,7 @@ class LibraryViewModel extends ChangeNotifier {
 
   bool _isInitialized = false;
   bool get isInitialized => _isInitialized;
+  bool _disposed = false;
 
   bool _onboardingDone = false;
   bool get onboardingDone => _onboardingDone;
@@ -127,8 +130,22 @@ class LibraryViewModel extends ChangeNotifier {
 
   List<({String artist, int count})> get topStatArtists {
     final map = (_playStats['artistCounts'] as Map?) ?? const {};
-    final list = map.entries
-        .map((e) => (artist: e.key.toString(), count: (e.value as num?)?.toInt() ?? 0))
+    final merged = <String, ({String label, int count})>{};
+    for (final e in map.entries) {
+      final count = (e.value as num?)?.toInt() ?? 0;
+      if (count <= 0) continue;
+      final label = e.key.toString().trim();
+      if (label.isEmpty) continue;
+      final key = label.toLowerCase();
+      final prev = merged[key];
+      if (prev == null) {
+        merged[key] = (label: label, count: count);
+      } else {
+        merged[key] = (label: prev.label, count: prev.count + count);
+      }
+    }
+    final list = merged.values
+        .map((v) => (artist: v.label, count: v.count))
         .toList()
       ..sort((a, b) => b.count.compareTo(a.count));
     return list.take(8).toList();
@@ -147,6 +164,7 @@ class LibraryViewModel extends ChangeNotifier {
             count: (m['count'] as num?)?.toInt() ?? 0,
           );
         })
+        .where((e) => e.count > 0)
         .toList()
       ..sort((a, b) => b.count.compareTo(a.count));
     return list.take(10).toList();
@@ -163,11 +181,16 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   bool _batchDownloadCancelled = false;
+  bool _autoDownloadInFlight = false;
+  bool _isFlushingPendingLikes = false;
+  int _spotifySessionEpoch = 0;
   int _activeDownloads = 0;
   static const int _maxConcurrentDownloads = 2;
   final List<Completer<void>> _downloadWaiters = [];
   final Map<String, Track> _queuedDownloadTrackMap = {};
   final Map<String, AudioQualityTier?> _queuedDownloadTierMap = {};
+  final Set<String> _cancelledDownloadIds = <String>{};
+  Map<String, Map<String, dynamic>> _spotifyAlbumCache = {};
 
   bool get hasActiveDownloads => _downloadTasks.values.any(
         (t) => t.status == DownloadStatus.downloading,
@@ -386,7 +409,12 @@ class LibraryViewModel extends ChangeNotifier {
       map.putIfAbsent(t.id, () => _enrichTrack(t));
     }
     for (final t in _downloadedTracks) {
-      map[t.id] = _enrichTrack(t);
+      final existing = map[t.id];
+      if (existing != null) {
+        map[t.id] = _enrichTrack(existing);
+      } else {
+        map[t.id] = _enrichTrack(t);
+      }
     }
     for (final t in _localTracks) {
       map[t.id] = _enrichTrack(t);
@@ -397,7 +425,7 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   List<Track> get likedTracks =>
-      allTracks.where((t) => _likedIds.contains(t.id) || t.isLiked).toList();
+      allTracks.where((t) => _likedIds.contains(t.id)).toList();
 
   Future<void> initialize() async {
     _onboardingDone = await _storage.isOnboardingDone();
@@ -445,6 +473,8 @@ class LibraryViewModel extends ChangeNotifier {
         List<SpotifyPlaylistFolder>.of(await _storage.loadSpotifyFolders());
     _spotifySavedAlbums =
         List<SpotifyHomeCardItem>.of(await _storage.loadSpotifySavedAlbums());
+    _spotifyAlbumCache =
+        Map<String, Map<String, dynamic>>.of(await _storage.loadSpotifyAlbumCache());
     _spotifyFollowedArtists = List<SpotifyHomeCardItem>.of(
       await _storage.loadSpotifyFollowedArtists(),
     );
@@ -486,8 +516,11 @@ class LibraryViewModel extends ChangeNotifier {
     notifyListeners();
     if (PlatformFileHelper.supportsLocalFilesystem) {
       unawaited(PlatformFileHelper.cleanupPartialDownloads());
+      unawaited(_reconcileDownloadedFilesInBackground());
     }
-    unawaited(_hydrateLibraryArtworkInBackground());
+    if (!_offlineMode) {
+      unawaited(_hydrateLibraryArtworkInBackground());
+    }
     if (isSpotifyConnected && !_offlineMode) {
       unawaited(syncSpotifyLibrary(silent: true));
       unawaited(loadSpotifyHomeFeed());
@@ -497,9 +530,31 @@ class LibraryViewModel extends ChangeNotifier {
     }
   }
 
-  /// Removes legacy playlist-cover artwork mistakenly assigned to individual tracks.
+  /// Drops ghost offline entries whose files no longer exist on disk.
+  Future<void> _reconcileDownloadedFilesInBackground() async {
+    if (!PlatformFileHelper.supportsLocalFilesystem || _disposed) return;
+    final current = List<Track>.of(_downloadedTracks);
+    if (current.isEmpty) return;
+    final missingIds = <String>{};
+    for (final t in current) {
+      if (_disposed) return;
+      final path = t.localPath;
+      if (path == null || path.isEmpty || !await PlatformFileHelper.fileExists(path)) {
+        missingIds.add(t.id);
+      }
+    }
+    if (missingIds.isEmpty || _disposed) return;
+    _downloadedTracks.removeWhere((t) => missingIds.contains(t.id));
+    _rebuildDownloadedIndex();
+    await _storage.saveDownloadedTracks(_downloadedTracks);
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Removes legacy playlist-cover artwork mistakenly assigned to individual tracks
+  /// while preserving `spotifyItemUid` and `addedAtIso`.
   Future<void> _sanitizePlaylistTrackArtwork() async {
-    var changed = false;
+    var playlistsChanged = false;
+    var recentChanged = false;
     final playlistCovers = _playlists
         .map((p) => p.artworkUrl)
         .whereType<String>()
@@ -510,30 +565,21 @@ class LibraryViewModel extends ChangeNotifier {
 
     _playlists = _playlists.map((pl) {
       final cover = pl.artworkUrl;
-      if (cover == null || cover.isEmpty) return pl;
+      if (cover == null || cover.isEmpty || pl.tracks.length < 2) return pl;
+      // Only strip if the same cover URL was stamped onto multiple tracks.
+      final matchingCount = pl.tracks.where((t) => t.artworkUrl == cover).length;
+      if (matchingCount < 2) return pl;
       var plChanged = false;
       final cleaned = pl.tracks.map((t) {
         if (t.artworkUrl == cover) {
           plChanged = true;
-          changed = true;
-          return Track(
-            id: t.id,
-            title: t.title,
-            artist: t.artist,
-            album: t.album,
-            durationSeconds: t.durationSeconds,
-            artworkUrl: t.youtubeVideoId != null
-                ? 'https://i.ytimg.com/vi/${t.youtubeVideoId}/hqdefault.jpg'
-                : null,
-            youtubeVideoId: t.youtubeVideoId,
-            spotifyTrackId: t.spotifyTrackId,
-            localPath: t.localPath,
-            sourceType: t.sourceType,
-            codecLabel: t.codecLabel,
-            bitrateKbps: t.bitrateKbps,
-            fileSizeBytes: t.fileSizeBytes,
-            isLiked: t.isLiked,
-            cachedLyricsLrc: t.cachedLyricsLrc,
+          playlistsChanged = true;
+          final ytThumb = t.youtubeVideoId != null
+              ? 'https://i.ytimg.com/vi/${t.youtubeVideoId}/hqdefault.jpg'
+              : null;
+          return t.copyWith(
+            artworkUrl: ytThumb,
+            clearArtworkUrl: ytThumb == null,
           );
         }
         return t;
@@ -543,51 +589,57 @@ class LibraryViewModel extends ChangeNotifier {
 
     _recentTracks = _recentTracks.map((t) {
       if (t.artworkUrl != null && playlistCovers.contains(t.artworkUrl)) {
-        changed = true;
-        return Track(
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          album: t.album,
-          durationSeconds: t.durationSeconds,
-          artworkUrl: t.youtubeVideoId != null
-              ? 'https://i.ytimg.com/vi/${t.youtubeVideoId}/hqdefault.jpg'
-              : null,
-          youtubeVideoId: t.youtubeVideoId,
-          spotifyTrackId: t.spotifyTrackId,
-          localPath: t.localPath,
-          sourceType: t.sourceType,
-          codecLabel: t.codecLabel,
-          bitrateKbps: t.bitrateKbps,
-          fileSizeBytes: t.fileSizeBytes,
-          isLiked: t.isLiked,
-          cachedLyricsLrc: t.cachedLyricsLrc,
+        recentChanged = true;
+        final ytThumb = t.youtubeVideoId != null
+            ? 'https://i.ytimg.com/vi/${t.youtubeVideoId}/hqdefault.jpg'
+            : null;
+        return t.copyWith(
+          artworkUrl: ytThumb,
+          clearArtworkUrl: ytThumb == null,
         );
       }
       return t;
     }).toList();
 
-    if (changed) {
-      await _storage.savePlaylists(_playlists);
-      await _storage.saveRecentTracks(_recentTracks);
+    if (playlistsChanged || recentChanged) {
+      _invalidateTrackCache();
+      if (playlistsChanged) await _storage.savePlaylists(_playlists);
+      if (recentChanged) await _storage.saveRecentTracks(_recentTracks);
     }
   }
 
   Future<void> _hydrateLibraryArtworkInBackground() async {
+    if (_offlineMode) return;
     try {
-      var anyUpdated = false;
-      final updatedPlaylists = <OffbeatPlaylist>[];
-      for (final pl in _playlists) {
+      final snapshot = List<OffbeatPlaylist>.of(_playlists);
+      final discoveredArt = <String, String>{};
+      for (final pl in snapshot) {
+        if (_offlineMode) return;
         final hydrated = await _spotify.hydrateTracksArtwork(pl.tracks, maxCount: 25);
         for (var i = 0; i < hydrated.length; i++) {
-          if (hydrated[i].artworkUrl != pl.tracks[i].artworkUrl) {
-            anyUpdated = true;
+          final art = hydrated[i].artworkUrl;
+          if (art != null && art.isNotEmpty && art != pl.tracks[i].artworkUrl) {
+            discoveredArt[hydrated[i].id] = art;
           }
         }
-        updatedPlaylists.add(pl.copyWith(tracks: hydrated));
       }
-      if (anyUpdated) {
-        _playlists = updatedPlaylists;
+      if (discoveredArt.isEmpty) return;
+      // Merge only discovered artwork into the LIVE _playlists so concurrent edits are preserved.
+      var anyApplied = false;
+      _playlists = _playlists.map((pl) {
+        var plChanged = false;
+        final nextTracks = pl.tracks.map((t) {
+          final newArt = discoveredArt[t.id];
+          if (newArt != null && (t.artworkUrl == null || t.artworkUrl!.isEmpty)) {
+            plChanged = true;
+            anyApplied = true;
+            return t.copyWith(artworkUrl: newArt);
+          }
+          return t;
+        }).toList();
+        return plChanged ? pl.copyWith(tracks: nextTracks) : pl;
+      }).toList();
+      if (anyApplied) {
         _invalidateTrackCache();
         await _storage.savePlaylists(_playlists);
         notifyListeners();
@@ -600,7 +652,8 @@ class LibraryViewModel extends ChangeNotifier {
   Track _enrichTrack(Track track) {
     final downloaded = _downloadedById[track.id];
     final rematchedId = _rematchedSources[track.id];
-    final liked = _likedIds.contains(track.id) || track.isLiked;
+    // `_likedIds` is the single source of truth so unliking works even if stale snapshots had isLiked: true.
+    final liked = _likedIds.contains(track.id);
     if (downloaded == null && rematchedId == null && track.isLiked == liked) {
       return track;
     }
@@ -640,9 +693,25 @@ class LibraryViewModel extends ChangeNotifier {
       setThemeMode(value ? ThemeMode.dark : ThemeMode.light);
 
   Future<void> setOfflineMode(bool value) async {
+    final wasOffline = _offlineMode;
     _offlineMode = value;
+    if (value) {
+      _batchDownloadCancelled = true;
+    }
     await _storage.saveOfflineMode(value);
     notifyListeners();
+    if (wasOffline && !value) {
+      // Trigger automatic recovery when coming back online.
+      if (isSpotifyConnected) {
+        unawaited(_flushPendingSpotifyLikes());
+        unawaited(loadSpotifyHomeFeed());
+      }
+      unawaited(_hydrateLibraryArtworkInBackground());
+      unawaited(_autoDownloadPinnedCollectionsInBackground());
+      if (_cloudSync.isInitialized && _cloudSync.currentUser != null) {
+        unawaited(pullCloudSnapshot(silent: true));
+      }
+    }
   }
 
   Future<void> setWifiOnly(bool value) async {
@@ -748,7 +817,11 @@ class LibraryViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> disconnectLastFm() async {
+  Future<void> disconnectLastFm({bool clearCredentials = false}) async {
+    if (clearCredentials) {
+      _lastFmApiKey = '';
+      _lastFmApiSecret = '';
+    }
     _lastFmSessionKey = '';
     _lastFmUsername = '';
     await _storage.saveLastFmConfig(
@@ -761,7 +834,7 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   Future<void> notifyLastFmNowPlaying(Track track) async {
-    if (!isLastFmConnected) return;
+    if (!isLastFmConnected || _offlineMode) return;
     await _lastFm.updateNowPlaying(
       apiKey: _lastFmApiKey,
       apiSecret: _lastFmApiSecret,
@@ -771,7 +844,7 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   Future<void> scrobbleLastFm(Track track, DateTime startedAt) async {
-    if (!isLastFmConnected) return;
+    if (!isLastFmConnected || _offlineMode) return;
     await _lastFm.scrobble(
       apiKey: _lastFmApiKey,
       apiSecret: _lastFmApiSecret,
@@ -799,7 +872,11 @@ class LibraryViewModel extends ChangeNotifier {
         unawaited(_flushPendingSpotifyLikes());
       }
     }
-    if (nowLiked && _autoDownloadLiked && !_offlineMode) {
+    if (nowLiked &&
+        _autoDownloadLiked &&
+        !_offlineMode &&
+        track.sourceType != TrackSourceType.local &&
+        !isTrackOffline(track.id)) {
       unawaited(downloadTrack(track));
     }
     notifyListeners();
@@ -809,8 +886,10 @@ class LibraryViewModel extends ChangeNotifier {
   Future<void> _flushPendingSpotifyLikes() async {
     var session = _spotifySession;
     if (session == null || !session.hasSession || _offlineMode) return;
-    if (_pendingSpotifyLikes.isEmpty) return;
+    if (_pendingSpotifyLikes.isEmpty || _isFlushingPendingLikes) return;
 
+    final epoch = _spotifySessionEpoch;
+    _isFlushingPendingLikes = true;
     final pending = Map<String, bool>.of(_pendingSpotifyLikes);
     final toAdd = <String>[];
     final toRemove = <String>[];
@@ -826,20 +905,32 @@ class LibraryViewModel extends ChangeNotifier {
     try {
       if (toAdd.isNotEmpty) {
         session = await _spotify.addTracksToSpotifyLibrary(session, toAdd);
+        if (_spotifySessionEpoch == epoch && _spotifySession != null) {
+          _spotifySession = session;
+          await _storage.saveSpotifyWebSession(session);
+        }
+        _pendingSpotifyLikes.removeWhere((k, v) => v == true && pending[k] == true);
+        await _storage.savePendingSpotifyLikes(_pendingSpotifyLikes);
       }
       if (toRemove.isNotEmpty) {
         session = await _spotify.removeTracksFromSpotifyLibrary(session, toRemove);
+        if (_spotifySessionEpoch == epoch && _spotifySession != null) {
+          _spotifySession = session;
+          await _storage.saveSpotifyWebSession(session);
+        }
+        _pendingSpotifyLikes.removeWhere((k, v) => v == false && pending[k] == false);
+        await _storage.savePendingSpotifyLikes(_pendingSpotifyLikes);
       }
-      _spotifySession = session;
-      _pendingSpotifyLikes.removeWhere((k, v) => pending[k] == v);
-      await _storage.saveSpotifyWebSession(session);
-      await _storage.savePendingSpotifyLikes(_pendingSpotifyLikes);
       notifyListeners();
     } on SpotifySessionExpiredException {
-      _spotifySessionExpired = true;
-      notifyListeners();
+      if (_spotifySessionEpoch == epoch) {
+        _spotifySessionExpired = true;
+        notifyListeners();
+      }
     } catch (_) {
-      // Keep outbox entries queued for the next sync or online window.
+      // Keep remaining outbox entries queued for the next sync or online window.
+    } finally {
+      _isFlushingPendingLikes = false;
     }
   }
 
@@ -881,6 +972,7 @@ class LibraryViewModel extends ChangeNotifier {
     final hKey = DateTime.now().hour.toString();
     hours[hKey] = ((hours[hKey] as num?)?.toInt() ?? 0) + 1;
     _playStats['hourBuckets'] = hours;
+    _pendingListeningSeconds = 0;
     await _storage.savePlayStats(_playStats);
 
     notifyListeners();
@@ -953,7 +1045,7 @@ class LibraryViewModel extends ChangeNotifier {
     final keywordQ = rules.keyword?.trim().toLowerCase() ?? '';
 
     final matched = allTracks.where((t) {
-      if (rules.likedOnly && !_likedIds.contains(t.id) && !t.isLiked) {
+      if (rules.likedOnly && !_likedIds.contains(t.id)) {
         return false;
       }
       if (rules.offlineOnly && !t.isOfflineReady && !isTrackOffline(t.id)) {
@@ -1006,7 +1098,12 @@ class LibraryViewModel extends ChangeNotifier {
       case SmartPlaylistSort.mostPlayed:
         matched.sort((a, b) => playCountFor(b.id).compareTo(playCountFor(a.id)));
       case SmartPlaylistSort.shortest:
-        matched.sort((a, b) => a.durationSeconds.compareTo(b.durationSeconds));
+        matched.sort((a, b) {
+          if (a.durationSeconds <= 0 && b.durationSeconds <= 0) return 0;
+          if (a.durationSeconds <= 0) return 1;
+          if (b.durationSeconds <= 0) return -1;
+          return a.durationSeconds.compareTo(b.durationSeconds);
+        });
       case SmartPlaylistSort.longest:
         matched.sort((a, b) => b.durationSeconds.compareTo(a.durationSeconds));
       case SmartPlaylistSort.title:
@@ -1050,7 +1147,11 @@ class LibraryViewModel extends ChangeNotifier {
 
   Future<void> deleteSmartPlaylist(String id) async {
     _smartPlaylists = _smartPlaylists.where((p) => p.id != id).toList();
+    _playlistSorts.remove(id);
+    _speedDialPins = _speedDialPins.where((p) => p.id != id).toList();
     await _storage.saveSmartPlaylists(_smartPlaylists);
+    await _storage.savePlaylistSorts(_playlistSorts);
+    await _storage.saveSpeedDialPins(_speedDialPins);
     notifyListeners();
   }
 
@@ -1076,24 +1177,67 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   /// Imports any public Spotify playlist URL without requiring API keys.
-  Future<OffbeatPlaylist> importSpotifyUrl(String urlOrId) async {
+  Future<OffbeatPlaylist> importSpotifyUrl(
+    String urlOrId, {
+    bool preserveExistingMetadata = false,
+  }) async {
+    if (_offlineMode) {
+      throw StateError('Offline Mode is on — go online to import playlists.');
+    }
     _setBusy(true, 'Importing Spotify playlist...');
     try {
       final imported = await _spotify.importPublicPlaylist(urlOrId);
-      _upsertPlaylist(imported);
+      final existing = preserveExistingMetadata
+          ? _playlists.cast<OffbeatPlaylist?>().firstWhere(
+                (p) => p?.id == imported.id,
+                orElse: () => null,
+              )
+          : null;
+      final merged = existing != null
+          ? imported.copyWith(
+              pinOffline: existing.pinOffline,
+              folderUri: existing.folderUri,
+              folderName: existing.folderName,
+              canEditItems: existing.canEditItems,
+            )
+          : imported;
+      _upsertPlaylist(merged);
       await _storage.savePlaylists(_playlists);
-      _setBusy(false, 'Imported "${imported.name}" (${imported.tracks.length} tracks)');
-      return imported;
+      _setBusy(false, 'Imported "${merged.name}" (${merged.tracks.length} tracks)');
+      return merged;
     } catch (e) {
       _setBusy(false, e.toString());
       rethrow;
     }
   }
 
-  /// Refreshes an imported Spotify playlist in place.
+  /// Refreshes an imported Spotify playlist in place without wiping pin/folder metadata.
   Future<void> refreshPlaylist(OffbeatPlaylist playlist) async {
+    if (_offlineMode) {
+      throw StateError('Offline Mode is on — cannot refresh playlist right now.');
+    }
     if (playlist.spotifyUrl == null && playlist.spotifyPlaylistId == null) return;
-    await importSpotifyUrl(playlist.spotifyUrl ?? playlist.spotifyPlaylistId!);
+    if (isSpotifyConnected &&
+        playlist.spotifyPlaylistId != null &&
+        playlist.spotifyPlaylistId!.isNotEmpty) {
+      final fetched = await fetchSpotifyPlaylistById(playlist.spotifyPlaylistId!);
+      if (fetched != null && fetched.tracks.isNotEmpty) {
+        final merged = fetched.copyWith(
+          pinOffline: playlist.pinOffline,
+          folderUri: playlist.folderUri,
+          folderName: playlist.folderName,
+          canEditItems: playlist.canEditItems,
+        );
+        _upsertPlaylist(merged);
+        await _storage.savePlaylists(_playlists);
+        notifyListeners();
+        return;
+      }
+    }
+    await importSpotifyUrl(
+      playlist.spotifyUrl ?? playlist.spotifyPlaylistId!,
+      preserveExistingMetadata: true,
+    );
   }
 
   /// Opens native Android Spotify login WebView and syncs all playlists + Liked Songs once authenticated.
@@ -1131,9 +1275,16 @@ class LibraryViewModel extends ChangeNotifier {
     if (session == null || !session.hasSession) {
       throw StateError('Connect your Spotify account first.');
     }
+    if (_offlineMode) {
+      if (!silent) {
+        throw StateError('Offline Mode is on — go online to sync Spotify.');
+      }
+      return (playlistsCount: 0, likedCount: 0);
+    }
     if (_isSyncingSpotify) {
       return (playlistsCount: 0, likedCount: 0);
     }
+    final epoch = _spotifySessionEpoch;
     _isSyncingSpotify = true;
     if (!silent) {
       _setBusy(true, 'Syncing Spotify playlists & Liked Songs...');
@@ -1145,6 +1296,9 @@ class LibraryViewModel extends ChangeNotifier {
       await _flushPendingSpotifyLikes();
       final activeSession = _spotifySession ?? session;
       final res = await _spotify.syncSessionLibrary(activeSession);
+      if (_spotifySessionEpoch != epoch || _spotifySession == null) {
+        return (playlistsCount: 0, likedCount: 0);
+      }
       _spotifySession = res.session;
       _spotifySessionExpired = false;
       await _storage.saveSpotifyWebSession(res.session);
@@ -1159,11 +1313,16 @@ class LibraryViewModel extends ChangeNotifier {
         );
       }
       _spotifyFolders = res.folders;
-      _spotifySavedAlbums = res.savedAlbums;
-      _spotifyFollowedArtists = res.followedArtists;
+      // Preserve previously synced albums/artists when a transient error returns an empty list.
+      if (res.savedAlbums.isNotEmpty || _spotifySavedAlbums.isEmpty) {
+        _spotifySavedAlbums = res.savedAlbums;
+        await _storage.saveSpotifySavedAlbums(_spotifySavedAlbums);
+      }
+      if (res.followedArtists.isNotEmpty || _spotifyFollowedArtists.isEmpty) {
+        _spotifyFollowedArtists = res.followedArtists;
+        await _storage.saveSpotifyFollowedArtists(_spotifyFollowedArtists);
+      }
       await _storage.saveSpotifyFolders(_spotifyFolders);
-      await _storage.saveSpotifySavedAlbums(_spotifySavedAlbums);
-      await _storage.saveSpotifyFollowedArtists(_spotifyFollowedArtists);
 
       if (res.likedSongs.isNotEmpty) {
         _spotifyLikedTracks = res.likedSongs;
@@ -1178,7 +1337,7 @@ class LibraryViewModel extends ChangeNotifier {
       await _storage.savePlaylists(_playlists);
 
       final msg =
-          'Synced ${res.playlists.length} playlists, ${res.savedAlbums.length} albums & ${res.likedSongs.length} liked songs';
+          'Synced ${res.playlists.length} playlists, ${_spotifySavedAlbums.length} albums & ${res.likedSongs.length} liked songs';
       if (!silent) {
         _setBusy(false, msg);
       } else {
@@ -1190,7 +1349,9 @@ class LibraryViewModel extends ChangeNotifier {
         likedCount: res.likedSongs.length,
       );
     } on SpotifySessionExpiredException catch (e) {
-      _spotifySessionExpired = true;
+      if (_spotifySessionEpoch == epoch) {
+        _spotifySessionExpired = true;
+      }
       if (!silent) {
         _setBusy(false, e.message);
         rethrow;
@@ -1255,35 +1416,133 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   /// Fetches any Spotify Home playlist (Daily Mix, Discover Weekly, etc.) on demand.
+  /// Falls back to a locally stored playlist when offline or when network fails.
   Future<OffbeatPlaylist?> fetchSpotifyPlaylistById(String playlistId) async {
+    OffbeatPlaylist? localMatch() {
+      for (final pl in _playlists) {
+        if (pl.spotifyPlaylistId == playlistId || pl.id == 'sppl_$playlistId') {
+          return pl;
+        }
+      }
+      return null;
+    }
+
     final session = _spotifySession;
-    if (session == null || !session.hasSession) return null;
-    final res = await _spotify.fetchPlaylistById(session, playlistId);
-    _spotifySession = res.session;
-    await _storage.saveSpotifyWebSession(res.session);
-    return res.playlist;
+    if (_offlineMode || session == null || !session.hasSession) {
+      return localMatch();
+    }
+    final epoch = _spotifySessionEpoch;
+    try {
+      final res = await _spotify.fetchPlaylistById(session, playlistId);
+      if (_spotifySessionEpoch == epoch && _spotifySession != null) {
+        _spotifySession = res.session;
+        await _storage.saveSpotifyWebSession(res.session);
+      }
+      return res.playlist ?? localMatch();
+    } catch (_) {
+      final cached = localMatch();
+      if (cached != null) return cached;
+      rethrow;
+    }
+  }
+
+  ({
+    String title,
+    String artist,
+    String releaseYear,
+    String? artworkUrl,
+    List<Track> tracks,
+  })? _readCachedSpotifyAlbum(String albumId, {String? albumTitleHint}) {
+    final cached = _spotifyAlbumCache[albumId];
+    if (cached != null) {
+      final rawTracks = cached['tracks'];
+      final tracks = rawTracks is List
+          ? rawTracks
+              .whereType<Map>()
+              .map((m) => _enrichTrack(Track.fromJson(Map<String, dynamic>.from(m))))
+              .toList()
+          : <Track>[];
+      if (tracks.isNotEmpty) {
+        return (
+          title: cached['title'] is String ? cached['title'] as String : 'Album',
+          artist: cached['artist'] is String ? cached['artist'] as String : 'Artist',
+          releaseYear: cached['releaseYear'] is String
+              ? cached['releaseYear'] as String
+              : '',
+          artworkUrl:
+              cached['artworkUrl'] is String ? cached['artworkUrl'] as String : null,
+          tracks: tracks,
+        );
+      }
+    }
+
+    // Fallback: reconstruct album from already-downloaded / saved library tracks.
+    SpotifyHomeCardItem? savedCard;
+    for (final card in _spotifySavedAlbums) {
+      if (card.id == albumId) {
+        savedCard = card;
+        break;
+      }
+    }
+    final targetTitle = (albumTitleHint ?? savedCard?.title ?? '').trim().toLowerCase();
+    if (targetTitle.isEmpty) return null;
+    final matching = allTracks
+        .where((t) => t.album.trim().toLowerCase() == targetTitle)
+        .toList();
+    if (matching.isEmpty) return null;
+    return (
+      title: savedCard?.title ?? matching.first.album,
+      artist: savedCard?.subtitle ?? matching.first.artist,
+      releaseYear: '',
+      artworkUrl: savedCard?.imageUrl ?? matching.first.artworkUrl,
+      tracks: matching,
+    );
   }
 
   /// Fetches a Spotify album by ID on demand for AlbumDetailScreen.
+  /// Caches fetched tracklists locally and falls back to cache / downloaded tracks when offline.
   Future<({
     String title,
     String artist,
     String releaseYear,
     String? artworkUrl,
     List<Track> tracks,
-  })?> fetchSpotifyAlbumById(String albumId) async {
+  })?> fetchSpotifyAlbumById(String albumId, {String? albumTitleHint}) async {
     final session = _spotifySession;
-    if (session == null || !session.hasSession) return null;
-    final res = await _spotify.fetchAlbumById(session, albumId);
-    _spotifySession = res.session;
-    await _storage.saveSpotifyWebSession(res.session);
-    return (
-      title: res.title,
-      artist: res.artist,
-      releaseYear: res.releaseYear,
-      artworkUrl: res.artworkUrl,
-      tracks: res.tracks,
-    );
+    if (_offlineMode || session == null || !session.hasSession) {
+      return _readCachedSpotifyAlbum(albumId, albumTitleHint: albumTitleHint);
+    }
+    final epoch = _spotifySessionEpoch;
+    try {
+      final res = await _spotify.fetchAlbumById(session, albumId);
+      if (_spotifySessionEpoch == epoch && _spotifySession != null) {
+        _spotifySession = res.session;
+        await _storage.saveSpotifyWebSession(res.session);
+      }
+      if (res.tracks.isNotEmpty) {
+        _spotifyAlbumCache[albumId] = {
+          'title': res.title,
+          'artist': res.artist,
+          'releaseYear': res.releaseYear,
+          'artworkUrl': res.artworkUrl,
+          'tracks': res.tracks.map((t) => t.toJson()).toList(),
+        };
+        await _storage.saveSpotifyAlbumCache(_spotifyAlbumCache);
+        return (
+          title: res.title,
+          artist: res.artist,
+          releaseYear: res.releaseYear,
+          artworkUrl: res.artworkUrl,
+          tracks: res.tracks.map(_enrichTrack).toList(),
+        );
+      }
+      return _readCachedSpotifyAlbum(albumId, albumTitleHint: albumTitleHint);
+    } catch (_) {
+      final cached =
+          _readCachedSpotifyAlbum(albumId, albumTitleHint: albumTitleHint);
+      if (cached != null) return cached;
+      rethrow;
+    }
   }
 
   /// Searches Spotify Tracks, Albums, Artists, and Playlists directly via `searchDesktop`.
@@ -1360,6 +1619,9 @@ class LibraryViewModel extends ChangeNotifier {
 
   /// Imports a public playlist/album URL from Spotify, YouTube Music, Deezer, Apple Music, Tidal, or Amazon Music.
   Future<OffbeatPlaylist> importExternalUrl(String urlOrId) async {
+    if (_offlineMode) {
+      throw StateError('Offline Mode is on — go online to import links.');
+    }
     if (SpotifyImportService.extractPlaylistId(urlOrId) != null) {
       return importSpotifyUrl(urlOrId);
     }
@@ -1493,19 +1755,31 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   Future<void> _autoDownloadPinnedCollectionsInBackground() async {
-    if (_offlineMode || !PlatformFileHelper.supportsLocalFilesystem) return;
-    final pinned = _playlists.where((p) => p.pinOffline).toList();
-    for (final pl in pinned) {
-      await downloadPlaylist(pl);
+    if (_offlineMode ||
+        !PlatformFileHelper.supportsLocalFilesystem ||
+        _autoDownloadInFlight) {
+      return;
     }
-    if (_autoDownloadLiked) {
-      for (final track in likedTracks) {
-        if (_batchDownloadCancelled) break;
-        final enriched = _enrichTrack(track);
-        if (!enriched.isOfflineReady) {
-          await downloadTrack(enriched, respectBatchCancel: true);
+    _autoDownloadInFlight = true;
+    _batchDownloadCancelled = false;
+    try {
+      final pinned = _playlists.where((p) => p.pinOffline).toList();
+      for (final pl in pinned) {
+        if (_batchDownloadCancelled || _offlineMode) break;
+        await downloadPlaylist(pl, resetCancelFlag: false);
+      }
+      if (_autoDownloadLiked && !_batchDownloadCancelled && !_offlineMode) {
+        for (final track in likedTracks) {
+          if (_batchDownloadCancelled || _offlineMode) break;
+          final enriched = _enrichTrack(track);
+          if (!enriched.isOfflineReady &&
+              enriched.sourceType != TrackSourceType.local) {
+            await downloadTrack(enriched, respectBatchCancel: true);
+          }
         }
       }
+    } finally {
+      _autoDownloadInFlight = false;
     }
   }
 
@@ -1516,8 +1790,11 @@ class LibraryViewModel extends ChangeNotifier {
     if (path == null || path.isEmpty) {
       throw StateError('Download "${track.title}" offline first before exporting.');
     }
-    final dot = path.lastIndexOf('.');
-    final ext = dot >= 0 ? path.substring(dot + 1).toLowerCase() : 'ogg';
+    final baseName = path.split(RegExp(r'[\\/]')).last;
+    final dot = baseName.lastIndexOf('.');
+    final ext = dot > 0 && dot < baseName.length - 1
+        ? baseName.substring(dot + 1).toLowerCase()
+        : 'ogg';
     final mime = switch (ext) {
       'm4a' || 'mp4' || 'aac' => 'audio/mp4',
       'mp3' => 'audio/mpeg',
@@ -1573,19 +1850,26 @@ class LibraryViewModel extends ChangeNotifier {
 
   /// Signs out of the saved Spotify Web Player session and clears WebView cookies.
   Future<void> disconnectSpotify() async {
+    _spotifySessionEpoch++;
     _spotifySession = null;
     _spotifySessionExpired = false;
     _spotifyHomeFeed = null;
     _spotifyHomeCategories = const [];
     _selectedHomeCategoryUri = null;
     _spotifyHomeError = null;
+    _spotifyLikedTracks = const [];
     _spotifyFolders = const [];
     _spotifySavedAlbums = const [];
     _spotifyFollowedArtists = const [];
     _spotifyTopTracks = const [];
     _spotifyTopArtists = const [];
+    _spotifyTopError = null;
+    _loadingSpotifyHome = false;
+    _loadingSpotifyTop = false;
     _pendingSpotifyLikes.clear();
+    _invalidateTrackCache();
     await _storage.saveSpotifyWebSession(null);
+    await _storage.saveSpotifyLikedTracks(const []);
     await _storage.saveSpotifyFolders(const []);
     await _storage.saveSpotifySavedAlbums(const []);
     await _storage.saveSpotifyFollowedArtists(const []);
@@ -1764,6 +2048,7 @@ class LibraryViewModel extends ChangeNotifier {
     String? spPlId;
     String? movedUid;
     String? beforeUid;
+    var skipRemoteMove = false;
 
     _playlists = _playlists.map((p) {
       if (p.id != playlistId) return p;
@@ -1776,14 +2061,24 @@ class LibraryViewModel extends ChangeNotifier {
       }
       final moved = list.removeAt(oldIndex);
       movedUid = moved.spotifyItemUid;
-      beforeUid = newIndex < list.length ? list[newIndex].spotifyItemUid : null;
+      if (newIndex < list.length) {
+        final neighborUid = list[newIndex].spotifyItemUid;
+        if (neighborUid != null && neighborUid.isNotEmpty) {
+          beforeUid = neighborUid;
+        } else {
+          // Avoid sending null (which Spotify interprets as BOTTOM_OF_PLAYLIST).
+          skipRemoteMove = true;
+        }
+      }
       list.insert(newIndex, moved);
       spPlId = p.spotifyPlaylistId;
       return p.copyWith(tracks: list);
     }).toList();
+    _invalidateTrackCache();
     await _storage.savePlaylists(_playlists);
 
-    if (spPlId != null &&
+    if (!skipRemoteMove &&
+        spPlId != null &&
         spPlId!.isNotEmpty &&
         movedUid != null &&
         movedUid!.isNotEmpty &&
@@ -1857,8 +2152,12 @@ class LibraryViewModel extends ChangeNotifier {
       }
     }
     _playlists = _playlists.where((p) => p.id != playlistId).toList();
+    _playlistSorts.remove(playlistId);
+    _speedDialPins = _speedDialPins.where((p) => p.id != playlistId).toList();
     _invalidateTrackCache();
     await _storage.savePlaylists(_playlists);
+    await _storage.savePlaylistSorts(_playlistSorts);
+    await _storage.saveSpeedDialPins(_speedDialPins);
     final targetSpPlId = spPlId;
     if (targetSpPlId != null &&
         targetSpPlId.isNotEmpty &&
@@ -1879,6 +2178,13 @@ class LibraryViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
+  static String _safeDownloadFileStem(String trackId) {
+    final cleaned = trackId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final digest = sha1.convert(utf8.encode(trackId)).toString().substring(0, 8);
+    final trimmed = cleaned.length > 48 ? cleaned.substring(0, 48) : cleaned;
+    return '${trimmed.isEmpty ? 'trk' : trimmed}_$digest';
+  }
+
   /// Downloads a single track's audio stream with bounded concurrency,
   /// throttled progress updates, exponential retry backoff, alternate-source fallback,
   /// and background lyrics caching.
@@ -1892,9 +2198,23 @@ class LibraryViewModel extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (rawTrack.sourceType == TrackSourceType.local) {
+      _statusMessage = '"${rawTrack.title}" is already a local audio file.';
+      notifyListeners();
+      return;
+    }
+    if (_offlineMode) {
+      _statusMessage = 'Offline Mode is on — go online to download tracks.';
+      notifyListeners();
+      return;
+    }
 
     final track = _enrichTrack(rawTrack);
+    if (track.sourceType == TrackSourceType.local) {
+      return;
+    }
     if (_downloadTasks[track.id]?.status == DownloadStatus.downloading) return;
+    _cancelledDownloadIds.remove(track.id);
     _queuedDownloadTrackMap[track.id] = track;
     _queuedDownloadTierMap[track.id] = qualityTierOverride;
 
@@ -1902,22 +2222,46 @@ class LibraryViewModel extends ChangeNotifier {
       trackId: track.id,
       title: track.title,
       artist: track.artist,
-      status: DownloadStatus.downloading,
+      status: DownloadStatus.queued,
     );
     notifyListeners();
 
-    bool isCancelled() => respectBatchCancel && _batchDownloadCancelled;
+    bool isCancelled() =>
+        _offlineMode ||
+        _cancelledDownloadIds.contains(track.id) ||
+        (respectBatchCancel && _batchDownloadCancelled);
+
+    void updateTask(
+      DownloadTaskItem Function(DownloadTaskItem current) updater,
+    ) {
+      final current = _downloadTasks[track.id];
+      if (current == null || _cancelledDownloadIds.contains(track.id)) return;
+      _downloadTasks[track.id] = updater(current);
+    }
 
     await _acquireDownloadSlot();
     try {
       if (isCancelled()) {
-        _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
-          status: DownloadStatus.failed,
-          errorMessage: 'Download cancelled.',
-        );
-        notifyListeners();
+        if (!_cancelledDownloadIds.contains(track.id)) {
+          updateTask(
+            (c) => c.copyWith(
+              status: DownloadStatus.failed,
+              errorMessage: 'Download cancelled.',
+            ),
+          );
+          notifyListeners();
+        }
         return;
       }
+
+      updateTask(
+        (c) => c.copyWith(
+          status: DownloadStatus.downloading,
+          progress: 0.0,
+          clearError: true,
+        ),
+      );
+      notifyListeners();
 
       final tier = qualityTierOverride ?? _qualityTier;
       const maxAttempts = 3;
@@ -1926,10 +2270,12 @@ class LibraryViewModel extends ChangeNotifier {
       for (var pass = 0; pass < maxAttempts; pass++) {
         try {
           if (pass > 0) {
-            _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
-              progress: 0.0,
-              status: DownloadStatus.downloading,
-              clearError: true,
+            updateTask(
+              (c) => c.copyWith(
+                progress: 0.0,
+                status: DownloadStatus.downloading,
+                clearError: true,
+              ),
             );
             notifyListeners();
             // Refresh YouTube visitorData before retry passes so a stale/flagged token cannot repeat.
@@ -1942,10 +2288,13 @@ class LibraryViewModel extends ChangeNotifier {
           }
 
           final resolvedTrack = await _youtube.resolveBestMatch(track);
-          final primaryVideoId = resolvedTrack.youtubeVideoId!;
+          final primaryVideoId = resolvedTrack.youtubeVideoId;
+          if (primaryVideoId == null || primaryVideoId.isEmpty) {
+            throw StateError('No playable YouTube source found for "${track.title}".');
+          }
           final dirPath = await PlatformFileHelper.getDownloadsDirectoryPath();
-          final safeId = track.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-          final previousPath = track.localPath;
+          final safeId = _safeDownloadFileStem(track.id);
+          final previousPath = _downloadedById[track.id]?.localPath;
 
           ResolvedAudioStream? winningStream;
           String winningVideoId = primaryVideoId;
@@ -1965,7 +2314,9 @@ class LibraryViewModel extends ChangeNotifier {
             lastReportedProgress = progress;
             lastReportedAt = now;
             final current = _downloadTasks[track.id];
-            if (current == null || current.status != DownloadStatus.downloading) {
+            if (current == null ||
+                _cancelledDownloadIds.contains(track.id) ||
+                current.status != DownloadStatus.downloading) {
               return;
             }
             _downloadTasks[track.id] = current.copyWith(
@@ -1984,13 +2335,15 @@ class LibraryViewModel extends ChangeNotifier {
               for (final streamData in candidates) {
                 if (isCancelled()) return false;
                 final ext = streamData.fileExtension;
-                final candidatePath = '$dirPath/$safeId.$ext';
+                final sep = dirPath.contains('\\') ? '\\' : '/';
+                final candidatePath = '$dirPath$sep$safeId.$ext';
                 try {
                   bytesWritten = await PlatformFileHelper.writeStreamToFile(
                     byteStream: _youtube.openDirectByteStream(streamData),
                     targetPath: candidatePath,
                     totalBytes: streamData.totalBytes,
                     onProgress: reportProgress,
+                    isCancelled: isCancelled,
                   );
                   winningStream = streamData;
                   winningVideoId = vid;
@@ -2044,14 +2397,25 @@ class LibraryViewModel extends ChangeNotifier {
             }
           }
 
+          if (_cancelledDownloadIds.contains(track.id)) {
+            if (targetPath.isNotEmpty) {
+              try {
+                await PlatformFileHelper.deleteFile(targetPath);
+              } catch (_) {}
+            }
+            return;
+          }
+
           if (winningStream == null) {
             throw lastDownloadError ??
                 StateError('Unable to download audio stream for "${track.title}".');
           }
 
+          // Only delete a prior downloaded copy inside Offbeat downloads (never a local library file).
           if (previousPath != null &&
               previousPath.isNotEmpty &&
-              previousPath != targetPath) {
+              previousPath.replaceAll('\\', '/').toLowerCase() !=
+                  targetPath.replaceAll('\\', '/').toLowerCase()) {
             try {
               await PlatformFileHelper.deleteFile(previousPath);
             } catch (_) {}
@@ -2073,16 +2437,22 @@ class LibraryViewModel extends ChangeNotifier {
           _downloadedTracks.removeWhere((d) => d.id == offlineTrack.id);
           _downloadedTracks.insert(0, offlineTrack);
           _rebuildDownloadedIndex();
-          _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
-            progress: 1.0,
-            status: DownloadStatus.completed,
-            clearError: true,
+          _queuedDownloadTrackMap.remove(track.id);
+          _queuedDownloadTierMap.remove(track.id);
+          updateTask(
+            (c) => c.copyWith(
+              progress: 1.0,
+              status: DownloadStatus.completed,
+              clearError: true,
+            ),
           );
-          notifyListeners();
           await _storage.saveDownloadedTracks(_downloadedTracks);
+          notifyListeners();
 
           // Fetch synced lyrics in the background after marking Done so 100% never hangs.
-          unawaited(_cacheOfflineLyricsInBackground(offlineTrack));
+          if (!_offlineMode) {
+            unawaited(_cacheOfflineLyricsInBackground(offlineTrack));
+          }
           return;
         } catch (e) {
           lastOverallError = e;
@@ -2090,22 +2460,27 @@ class LibraryViewModel extends ChangeNotifier {
         }
       }
 
+      if (_cancelledDownloadIds.contains(track.id)) return;
       final cleanErr = YouTubeMusicService.formatUserFriendlyError(
         lastOverallError ?? 'Download failed',
         fallback: 'Download failed. Tap Retry to try again.',
       );
-      _downloadTasks[track.id] = _downloadTasks[track.id]!.copyWith(
-        status: DownloadStatus.failed,
-        errorMessage: cleanErr,
+      updateTask(
+        (c) => c.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: cleanErr,
+        ),
       );
       _statusMessage = 'Download failed: $cleanErr';
       notifyListeners();
     } finally {
+      _cancelledDownloadIds.remove(track.id);
       _releaseDownloadSlot();
     }
   }
 
   Future<void> _cacheOfflineLyricsInBackground(Track offlineTrack) async {
+    if (_offlineMode) return;
     try {
       final lyricRes = await _lyrics.fetchLyrics(offlineTrack);
       final lrc = lyricRes.rawLrc;
@@ -2171,16 +2546,23 @@ class LibraryViewModel extends ChangeNotifier {
 
   /// Queues every non-downloaded track in a playlist for offline saving with light pacing
   /// to reduce YouTube rate-limit bursts.
-  Future<void> downloadPlaylist(OffbeatPlaylist playlist) async {
-    _batchDownloadCancelled = false;
+  Future<void> downloadPlaylist(
+    OffbeatPlaylist playlist, {
+    bool resetCancelFlag = true,
+  }) async {
+    if (_offlineMode) return;
+    if (resetCancelFlag) {
+      _batchDownloadCancelled = false;
+    }
     var startedAny = false;
     for (final track in playlist.tracks) {
-      if (_batchDownloadCancelled) break;
+      if (_batchDownloadCancelled || _offlineMode) break;
       final enriched = _enrichTrack(track);
-      if (!enriched.isOfflineReady) {
+      if (!enriched.isOfflineReady &&
+          enriched.sourceType != TrackSourceType.local) {
         if (startedAny) {
           await Future<void>.delayed(const Duration(milliseconds: 350));
-          if (_batchDownloadCancelled) break;
+          if (_batchDownloadCancelled || _offlineMode) break;
         }
         startedAny = true;
         await downloadTrack(enriched, respectBatchCancel: true);
@@ -2226,25 +2608,40 @@ class LibraryViewModel extends ChangeNotifier {
   }
 
   void clearCompletedDownloads() {
-    _downloadTasks.removeWhere(
-      (_, task) => task.status == DownloadStatus.completed,
-    );
+    final removedIds = _downloadTasks.entries
+        .where((e) => e.value.status == DownloadStatus.completed)
+        .map((e) => e.key)
+        .toList();
+    for (final id in removedIds) {
+      _downloadTasks.remove(id);
+      _queuedDownloadTrackMap.remove(id);
+      _queuedDownloadTierMap.remove(id);
+    }
     notifyListeners();
   }
 
   Future<void> deleteDownloadedTrack(Track track) async {
-    if (track.localPath != null) {
-      await PlatformFileHelper.deleteFile(track.localPath!);
+    if (track.sourceType == TrackSourceType.local) return;
+    _cancelledDownloadIds.add(track.id);
+    final storedPath = _downloadedById[track.id]?.localPath ?? track.localPath;
+    if (storedPath != null && storedPath.isNotEmpty) {
+      try {
+        await PlatformFileHelper.deleteFile(storedPath);
+      } catch (_) {}
     }
     _downloadedTracks.removeWhere((t) => t.id == track.id);
     _rebuildDownloadedIndex();
     _downloadTasks.remove(track.id);
+    _queuedDownloadTrackMap.remove(track.id);
+    _queuedDownloadTierMap.remove(track.id);
     await _storage.saveDownloadedTracks(_downloadedTracks);
     notifyListeners();
   }
 
-  /// Scans a local folder on Android/Windows for MP3/M4A/FLAC/OPUS files.
+  /// Scans a local folder on Android/Windows for audio files using deterministic IDs
+  /// and merges with previously scanned folders.
   Future<int> scanLocalMusicFolder(String folderPath) async {
+    if (!PlatformFileHelper.supportsLocalFilesystem) return 0;
     _setBusy(true, 'Scanning local audio folder...');
     try {
       final entries = await PlatformFileHelper.scanDirectoryForAudio(folderPath);
@@ -2253,8 +2650,11 @@ class LibraryViewModel extends ChangeNotifier {
         final artist = parts.length >= 2 ? parts.first.trim() : 'Local Library';
         final title =
             parts.length >= 2 ? parts.sublist(1).join(' - ').trim() : e.fileName;
+        final normalizedPath = e.path.replaceAll('\\', '/').toLowerCase();
+        final digest =
+            sha1.convert(utf8.encode(normalizedPath)).toString().substring(0, 16);
         return Track(
-          id: 'local_${e.path.hashCode}',
+          id: 'local_$digest',
           title: title,
           artist: artist,
           localPath: e.path,
@@ -2264,9 +2664,17 @@ class LibraryViewModel extends ChangeNotifier {
         );
       }).toList();
 
-      _localTracks = mapped;
-      _invalidateTrackCache();
-      await _storage.saveLocalTracks(_localTracks);
+      if (mapped.isNotEmpty) {
+        final byId = <String, Track>{
+          for (final existing in _localTracks) existing.id: existing,
+        };
+        for (final t in mapped) {
+          byId[t.id] = t;
+        }
+        _localTracks = byId.values.toList();
+        _invalidateTrackCache();
+        await _storage.saveLocalTracks(_localTracks);
+      }
       _setBusy(false, 'Found ${mapped.length} local audio files');
       return mapped.length;
     } catch (e) {
@@ -2285,10 +2693,12 @@ class LibraryViewModel extends ChangeNotifier {
     required String supabaseUrl,
     required String anonKey,
   }) async {
-    _supabaseUrl = supabaseUrl.trim();
-    _supabaseAnonKey = anonKey.trim();
+    final trimmedUrl = supabaseUrl.trim();
+    final trimmedKey = anonKey.trim();
+    await _cloudSync.initialize(supabaseUrl: trimmedUrl, anonKey: trimmedKey);
+    _supabaseUrl = trimmedUrl;
+    _supabaseAnonKey = trimmedKey;
     await _storage.saveSupabaseConfig(url: _supabaseUrl, anonKey: _supabaseAnonKey);
-    await _cloudSync.initialize(supabaseUrl: _supabaseUrl, anonKey: _supabaseAnonKey);
     notifyListeners();
   }
 
@@ -2330,7 +2740,15 @@ class LibraryViewModel extends ChangeNotifier {
       final remote = await _cloudSync.pullSnapshot();
       if (remote != null) {
         for (final pl in remote.playlists) {
-          _upsertPlaylist(pl);
+          final existing = _playlists.cast<OffbeatPlaylist?>().firstWhere(
+                (p) => p?.id == pl.id,
+                orElse: () => null,
+              );
+          _upsertPlaylist(
+            existing != null
+                ? pl.copyWith(pinOffline: existing.pinOffline)
+                : pl,
+          );
         }
         _likedIds.addAll(remote.likedIds);
         _rematchedSources.addAll(remote.rematchedSources);
@@ -2420,6 +2838,13 @@ class LibraryViewModel extends ChangeNotifier {
     int currentPositionSeconds = 0,
     DateTime? localPlaybackAt,
   }) async {
+    if (_offlineMode) {
+      throw StateError('Offline Mode is on — go online to sync.');
+    }
+    if (!_cloudSync.isInitialized || _cloudSync.currentUser == null) {
+      throw StateError('Sign in to Cloud Sync first.');
+    }
+    if (_cloudSyncInFlight) return;
     _setBusy(true, 'Syncing Mobile & Laptop state...');
     _cloudSyncInFlight = true;
     try {
@@ -2427,7 +2852,15 @@ class LibraryViewModel extends ChangeNotifier {
       final remote = await _cloudSync.pullSnapshot();
       if (remote != null) {
         for (final pl in remote.playlists) {
-          _upsertPlaylist(pl);
+          final existing = _playlists.cast<OffbeatPlaylist?>().firstWhere(
+                (p) => p?.id == pl.id,
+                orElse: () => null,
+              );
+          _upsertPlaylist(
+            existing != null
+                ? pl.copyWith(pinOffline: existing.pinOffline)
+                : pl,
+          );
         }
         _likedIds.addAll(remote.likedIds);
         _rematchedSources.addAll(remote.rematchedSources);
@@ -2505,10 +2938,14 @@ class LibraryViewModel extends ChangeNotifier {
     }
   }
 
-  Future<String> exportBackupJson() => _storage.exportLibraryJson();
+  Future<String> exportBackupJson({bool includeSpotifySession = false}) =>
+      _storage.exportLibraryJson(includeSpotifySession: includeSpotifySession);
 
   /// Imports and merges a public YouTube or YT Music playlist link.
   Future<OffbeatPlaylist> importYouTubePlaylistUrl(String urlOrId) async {
+    if (_offlineMode) {
+      throw StateError('Offline Mode is on — go online to import YouTube playlists.');
+    }
     _setBusy(true, 'Importing YouTube Music playlist...');
     try {
       final data = await _youtube.importYouTubePlaylist(urlOrId);
@@ -2609,6 +3046,28 @@ class LibraryViewModel extends ChangeNotifier {
       _playlistSorts.addAll(parsed.playlistSorts);
       await _storage.savePlaylistSorts(_playlistSorts);
     }
+    if (parsed.smartPlaylists.isNotEmpty) {
+      final byId = <String, SmartPlaylist>{
+        for (final sp in _smartPlaylists) sp.id: sp,
+      };
+      for (final sp in parsed.smartPlaylists) {
+        byId[sp.id] = sp;
+      }
+      _smartPlaylists = byId.values.toList();
+      await _storage.saveSmartPlaylists(_smartPlaylists);
+    }
+    if (parsed.playStats != null) {
+      _playStats = parsed.playStats!;
+      await _storage.savePlayStats(_playStats);
+    }
+    if (parsed.pendingSpotifyLikes.isNotEmpty) {
+      _pendingSpotifyLikes.addAll(parsed.pendingSpotifyLikes);
+      await _storage.savePendingSpotifyLikes(_pendingSpotifyLikes);
+    }
+    if (parsed.autoDownloadLiked != null) {
+      _autoDownloadLiked = parsed.autoDownloadLiked!;
+      await _storage.saveAutoDownloadLiked(_autoDownloadLiked);
+    }
 
     await _storage.savePlaylists(_playlists);
     await _storage.saveLikedIds(_likedIds);
@@ -2639,6 +3098,12 @@ class LibraryViewModel extends ChangeNotifier {
   void _setBusy(bool busy, [String? msg]) {
     _isBusy = busy;
     _statusMessage = msg;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

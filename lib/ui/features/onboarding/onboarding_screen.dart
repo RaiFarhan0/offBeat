@@ -160,8 +160,8 @@ class OnboardingScreen extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            RichText(
-                              text: TextSpan(
+                            Text.rich(
+                              TextSpan(
                                 style: TextStyle(
                                   color: p.ink,
                                   fontSize: 32,

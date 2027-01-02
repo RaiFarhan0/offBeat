@@ -204,12 +204,27 @@ class AudioPlayerViewModel extends ChangeNotifier {
   int _loadRequestId = 0;
   int _autoRecoveryAttempts = 0;
   bool _isRecoveringPlayback = false;
+  bool _isHandlingCompletion = false;
+  bool _sponsorBlockSeekInFlight = false;
+  bool _disposed = false;
+  bool _inCrossfadeWindow = false;
+  bool _restoringInProgress = false;
+  StreamSubscription<void>? _becomingNoisySub;
+  StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
+  static const MethodChannel _widgetActionsChannel =
+      MethodChannel('com.offbeat.offbeat/widget_actions');
   DateTime? _lastLocalPlaybackAt;
   DateTime? get lastLocalPlaybackAt => _lastLocalPlaybackAt;
   static const Duration _streamCacheTtl = Duration(minutes: 15);
   static const int _maxAutoRecoveryAttempts = 2;
 
-  bool _isLoadStale(int requestId) => requestId != _loadRequestId;
+  bool _isLoadStale(int requestId) => _disposed || requestId != _loadRequestId;
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
 
   double get progressFraction {
     final totalMs = _duration.inMilliseconds;
@@ -268,6 +283,14 @@ class AudioPlayerViewModel extends ChangeNotifier {
           switch (call.method) {
             case 'play_pause':
               await togglePlayPause();
+            case 'play':
+              if (!_player.playing) {
+                await togglePlayPause();
+              }
+            case 'pause':
+              if (_player.playing) {
+                await togglePlayPause();
+              }
             case 'next':
               await skipNext();
             case 'prev':
@@ -283,11 +306,19 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
     if (_isAndroid) {
       try {
-        const MethodChannel('com.offbeat.offbeat/widget_actions')
-            .setMethodCallHandler((call) async {
+        _widgetActionsChannel.setMethodCallHandler((call) async {
+          if (_disposed) return;
           switch (call.method) {
             case 'play_pause':
               await togglePlayPause();
+            case 'play':
+              if (!_player.playing) {
+                await togglePlayPause();
+              }
+            case 'pause':
+              if (_player.playing) {
+                await togglePlayPause();
+              }
             case 'next':
               await skipNext();
             case 'prev':
@@ -296,7 +327,6 @@ class AudioPlayerViewModel extends ChangeNotifier {
               final current = currentTrack;
               if (current != null) {
                 await _library.toggleLike(current);
-                _syncHomeWidgetIfNeeded(force: true);
               }
           }
         });
@@ -304,19 +334,20 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
       try {
         _audioFxChannel.setMethodCallHandler((call) async {
+          if (_disposed) return;
           if (call.method == 'usbDacChanged') {
             final connected = call.arguments == true;
             if (_isUsbDacConnected != connected) {
               _isUsbDacConnected = connected;
               _usbDacNormalizationOverride = false;
               unawaited(syncDspSettings());
-              notifyListeners();
+              _safeNotify();
             }
           }
         });
         final initialUsb =
             await _audioFxChannel.invokeMethod<bool>('isUsbDacConnected');
-        if (initialUsb != null) {
+        if (!_disposed && initialUsb != null) {
           _isUsbDacConnected = initialUsb;
         }
       } catch (_) {}
@@ -325,22 +356,23 @@ class AudioPlayerViewModel extends ChangeNotifier {
     try {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
-      session.becomingNoisyEventStream.listen((_) {
-        if (_player.playing) {
+      _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
+        if (!_disposed && _player.playing) {
           unawaited(_player.pause());
         }
       });
-      session.interruptionEventStream.listen((event) {
+      _interruptionSub = session.interruptionEventStream.listen((event) {
+        if (_disposed) return;
         if (event.begin) {
           if (event.type == AudioInterruptionType.duck) {
-            unawaited(_player.setVolume(0.3));
+            unawaited(_player.setVolume(effectiveVolume * 0.3));
           } else if (_player.playing) {
             _pausedByInterruption = true;
             unawaited(_player.pause());
           }
         } else {
           if (event.type == AudioInterruptionType.duck) {
-            unawaited(_player.setVolume(1.0));
+            unawaited(_player.setVolume(effectiveVolume));
           } else if (_pausedByInterruption &&
               event.type == AudioInterruptionType.pause) {
             _pausedByInterruption = false;
@@ -351,8 +383,24 @@ class AudioPlayerViewModel extends ChangeNotifier {
     } catch (_) {}
 
     _attachPlayerListeners();
-    await _restorePlaybackSession();
-    unawaited(syncDspSettings());
+    if (_library.isInitialized) {
+      await _restorePlaybackSession();
+      unawaited(syncDspSettings());
+    } else {
+      // Wait for LibraryViewModel.initialize() so offlineMode/downloads/rematches are loaded first.
+      void onLibInit() {
+        if (_disposed) {
+          _library.removeListener(onLibInit);
+          return;
+        }
+        if (_library.isInitialized) {
+          _library.removeListener(onLibInit);
+          unawaited(_restorePlaybackSession());
+          unawaited(syncDspSettings());
+        }
+      }
+      _library.addListener(onLibInit);
+    }
   }
 
   void _buildAndBindPlayer({required bool enableAndroidEffects}) {
@@ -456,6 +504,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
     _playerSubscriptions.add(
       _player.positionStream.listen((pos) {
+        if (_disposed || _isLoadingTrack) return;
         if (_restoredSourcePending &&
             !_player.playing &&
             pos == Duration.zero &&
@@ -489,7 +538,11 @@ class AudioPlayerViewModel extends ChangeNotifier {
     _androidEffectsUnsupported = true;
     _buildAndBindPlayer(enableAndroidEffects: false);
     _attachPlayerListeners();
-    notifyListeners();
+    unawaited(_player.setVolume(effectiveVolume));
+    unawaited(
+      _player.setSpeed(_library.slowedReverb ? 0.85 : _library.playbackSpeed),
+    );
+    _safeNotify();
   }
 
   Future<void> _setAudioSourceWithEffectFallback(
@@ -543,8 +596,15 @@ class AudioPlayerViewModel extends ChangeNotifier {
   }
 
   Future<void> _restorePlaybackSession() async {
+    if (_restoringInProgress || _sessionRestored || _disposed) return;
+    _restoringInProgress = true;
+    final requestId = _loadRequestId;
     try {
       final session = await _storage.loadPlaybackSession();
+      if (_isLoadStale(requestId) || _queue.isNotEmpty) {
+        _sessionRestored = true;
+        return;
+      }
       if (session.queue.isEmpty ||
           session.currentIndex < 0 ||
           session.currentIndex >= session.queue.length) {
@@ -570,26 +630,41 @@ class AudioPlayerViewModel extends ChangeNotifier {
       _restoredSourcePending = true;
       _sessionRestored = true;
       _syncAudioHandlerMetadata();
-      _syncAudioHandlerPlayback(ProcessingState.ready);
+      _syncAudioHandlerPlayback(ProcessingState.idle);
       _syncHomeWidgetIfNeeded(force: true);
       unawaited(_extractDynamicAccent(track));
-      unawaited(_loadLyrics(track));
-      notifyListeners();
+      unawaited(_loadLyrics(track, requestId: requestId));
+      _safeNotify();
 
       final hasLocalFile = track.localPath != null &&
-          await PlatformFileHelper.fileExists(track.localPath!);
+          track.localPath!.isNotEmpty &&
+          await PlatformFileHelper.fileExists(track.localPath!) &&
+          await PlatformFileHelper.fileSize(track.localPath!) >= 1024;
+      if (_isLoadStale(requestId)) return;
       if (hasLocalFile) {
-        await _setAudioSourceWithEffectFallback(
-          AudioSource.file(track.localPath!),
-          preload: true,
-          initialPosition: savedPos,
-        );
-        _restoredSourcePending = false;
-        _syncAudioHandlerMetadata();
-        _syncAudioHandlerPlayback(_player.processingState);
-      } else if (!_library.offlineMode) {
         try {
-          await _resolveAndLoadStream(track, initialPosition: savedPos);
+          await _setAudioSourceWithEffectFallback(
+            AudioSource.file(track.localPath!),
+            preload: true,
+            initialPosition: savedPos,
+          );
+          if (_isLoadStale(requestId)) return;
+          _restoredSourcePending = false;
+          _syncAudioHandlerMetadata();
+          _syncAudioHandlerPlayback(_player.processingState);
+          return;
+        } catch (_) {
+          if (_library.offlineMode) return;
+        }
+      }
+      if (!_library.offlineMode && !_isLoadStale(requestId)) {
+        try {
+          await _resolveAndLoadStream(
+            track,
+            initialPosition: savedPos,
+            requestId: requestId,
+          );
+          if (_isLoadStale(requestId)) return;
           _restoredSourcePending = false;
           _syncAudioHandlerMetadata();
           _syncAudioHandlerPlayback(_player.processingState);
@@ -599,6 +674,8 @@ class AudioPlayerViewModel extends ChangeNotifier {
       }
     } catch (_) {
       _sessionRestored = true;
+    } finally {
+      _restoringInProgress = false;
     }
   }
 
@@ -615,11 +692,16 @@ class AudioPlayerViewModel extends ChangeNotifier {
     handler.onSkipPreviousRequested = skipPrevious;
     handler.onSeekRequested = seekTo;
     handler.onStopRequested = () async {
+      _loadRequestId++;
+      _isLoadingTrack = false;
+      _pausedByInterruption = false;
+      _preloadTimer?.cancel();
+      _autoRadioTimer?.cancel();
       await persistPlaybackSession();
       await _player.stop();
       _isPlaying = false;
       _syncDiscordPresence();
-      notifyListeners();
+      _safeNotify();
     };
     handler.onTaskRemovedRequested = persistPlaybackSession;
 
@@ -747,7 +829,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
   void _syncDiscordConfig() {
     _discordRpc.updateConfig(
-      enabled: _library.discordRpcEnabled,
+      enabled: _library.discordRpcEnabled && !_library.offlineMode,
       token: _library.discordToken,
     );
   }
@@ -825,8 +907,12 @@ class AudioPlayerViewModel extends ChangeNotifier {
     final remainingMs = (_duration - pos).inMilliseconds;
     final fadeWindowMs = cfSec * 1000;
     if (remainingMs > 0 && remainingMs <= fadeWindowMs) {
+      _inCrossfadeWindow = true;
       final vol = (remainingMs / fadeWindowMs).clamp(0.12, 1.0) * effectiveVolume;
       unawaited(_player.setVolume(vol));
+    } else if (_inCrossfadeWindow) {
+      _inCrossfadeWindow = false;
+      unawaited(_player.setVolume(effectiveVolume));
     }
   }
 
@@ -959,11 +1045,19 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
   Future<void> setPlaybackSpeed(double speed) async {
     final clamped = speed.clamp(0.5, 2.0);
+    if (_library.slowedReverb && (clamped - 0.85).abs() > 0.01) {
+      await _library.setSlowedReverb(false);
+      await _applyNativeReverb(
+        false,
+        _androidAudioSessionId ?? _player.androidAudioSessionId,
+      );
+    }
     await _library.setPlaybackSpeed(clamped);
     try {
       await _player.setSpeed(clamped);
     } catch (_) {}
-    notifyListeners();
+    _syncAudioHandlerPlayback(_player.processingState);
+    _safeNotify();
   }
 
   Future<void> setNormalizationEnabled(bool enabled) async {
@@ -1049,6 +1143,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
         isPlaying: _isPlaying,
         isDark: dark,
         isLiked: liked,
+        offlineMode: _library.offlineMode,
         progressFraction: progressFractionFor(_position),
         accentColor: accent,
       ),
@@ -1072,30 +1167,41 @@ class AudioPlayerViewModel extends ChangeNotifier {
   }
 
   Future<void> _extractDynamicAccent(Track track) async {
+    if (!_library.dynamicAccentEnabled) {
+      if (_dynamicAccentColor != null || _dynamicGradientColors != null) {
+        _dynamicAccentColor = null;
+        _dynamicGradientColors = null;
+        _accentArtworkUrl = null;
+        _safeNotify();
+      }
+      return;
+    }
     final art = track.artworkUrl;
     if (art == null || !art.startsWith('http')) {
       if (_dynamicAccentColor != null || _dynamicGradientColors != null) {
         _dynamicAccentColor = null;
         _dynamicGradientColors = null;
         _accentArtworkUrl = null;
-        notifyListeners();
+        _syncHomeWidgetIfNeeded(force: true);
+        _safeNotify();
       }
       return;
     }
     if (_accentArtworkUrl == art && _dynamicAccentColor != null) return;
-    _accentArtworkUrl = art;
 
     final cached = _artworkColorCache[art];
     if (cached != null) {
+      _accentArtworkUrl = art;
       _dynamicAccentColor = cached.accent;
       _dynamicGradientColors = (
         primary: cached.primary,
         secondary: cached.secondary,
       );
       _syncHomeWidgetIfNeeded(force: true);
-      notifyListeners();
+      _safeNotify();
       return;
     }
+    if (_library.offlineMode) return;
 
     try {
       // Decode a tiny 64x64 thumbnail instead of full-res artwork to avoid UI/raster jank.
@@ -1114,13 +1220,16 @@ class AudioPlayerViewModel extends ChangeNotifier {
         primary: accent,
         secondary: secondary,
       );
-      if (currentTrack?.artworkUrl == art) {
+      if (!_disposed && currentTrack?.artworkUrl == art) {
+        _accentArtworkUrl = art;
         _dynamicAccentColor = accent;
         _dynamicGradientColors = (primary: accent, secondary: secondary);
         _syncHomeWidgetIfNeeded(force: true);
-        notifyListeners();
+        _safeNotify();
       }
-    } catch (_) {}
+    } catch (_) {
+      // Do not lock _accentArtworkUrl on failure so retries succeed when online.
+    }
   }
 
   /// Plays [track] immediately, optionally setting [queueContext] and [startAt].
@@ -1152,9 +1261,10 @@ class AudioPlayerViewModel extends ChangeNotifier {
   Future<void> _loadAndPlayCurrent({
     Duration? startAt,
     bool resetRecoveryBudget = true,
+    bool preferStreamOverride = false,
   }) async {
     final track = currentTrack;
-    if (track == null) return;
+    if (track == null || _disposed) return;
 
     final requestId = ++_loadRequestId;
     if (resetRecoveryBudget) {
@@ -1162,6 +1272,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
     }
     _isRecoveringPlayback = false;
     _isLoadingTrack = true;
+    _inCrossfadeWindow = false;
     _restoredSourcePending = false;
     _playbackError = null;
     _romanizedLyrics = const [];
@@ -1177,15 +1288,15 @@ class AudioPlayerViewModel extends ChangeNotifier {
     _scrobbleTrackId = track.id;
     _scrobbleSubmitted = false;
     unawaited(_extractDynamicAccent(track));
-    unawaited(_loadLyrics(track));
+    unawaited(_loadLyrics(track, requestId: requestId));
     _syncAudioHandlerMetadata();
     _syncAudioHandlerPlayback(ProcessingState.loading);
     _syncHomeWidgetIfNeeded();
     unawaited(persistPlaybackSession());
-    notifyListeners();
+    _safeNotify();
 
     try {
-      final localPath = track.localPath;
+      final localPath = preferStreamOverride ? null : track.localPath;
       final hasLocalFile = localPath != null &&
           localPath.isNotEmpty &&
           await PlatformFileHelper.fileExists(localPath) &&
@@ -1219,7 +1330,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
         );
         if (_isLoadStale(requestId)) return;
         if (_library.sponsorBlockEnabled) {
-          unawaited(_loadSponsorBlock(playedVideoId));
+          unawaited(_loadSponsorBlock(playedVideoId, requestId: requestId));
         }
       }
 
@@ -1227,25 +1338,28 @@ class AudioPlayerViewModel extends ChangeNotifier {
       if (_library.crossfadeSeconds > 0) {
         await _player.setVolume(0.25 * effectiveVolume);
         _startPlayback(requestId);
-        unawaited(_fadeInVolume());
+        unawaited(_fadeInVolume(requestId));
       } else {
         await _player.setVolume(effectiveVolume);
         _startPlayback(requestId);
       }
       if (_isLoadStale(requestId)) return;
+      await syncDspSettings();
+      if (_isLoadStale(requestId)) return;
       _isLoadingTrack = false;
       _isPlaying = true;
-      await syncDspSettings();
       unawaited(_refreshEqualizerParameters());
       _syncAudioHandlerMetadata();
       _syncAudioHandlerPlayback(ProcessingState.ready);
       _syncHomeWidgetIfNeeded(force: true);
       unawaited(persistPlaybackSession());
-      unawaited(_library.recordRecentPlay(_queue[_currentIndex]));
-      unawaited(_library.notifyLastFmNowPlaying(_queue[_currentIndex]));
+      if (resetRecoveryBudget && !preferStreamOverride) {
+        unawaited(_library.recordRecentPlay(_queue[_currentIndex]));
+        unawaited(_library.notifyLastFmNowPlaying(_queue[_currentIndex]));
+      }
       // Defer background preload & auto-radio so track start stays snappy.
       _scheduleBackgroundPrefetch(requestId);
-      notifyListeners();
+      _safeNotify();
     } catch (e) {
       if (_isLoadStale(requestId)) return;
       if (_isAndroid &&
@@ -1255,6 +1369,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
         await _loadAndPlayCurrent(
           startAt: startAt,
           resetRecoveryBudget: resetRecoveryBudget,
+          preferStreamOverride: preferStreamOverride,
         );
         return;
       }
@@ -1263,16 +1378,18 @@ class AudioPlayerViewModel extends ChangeNotifier {
       } catch (_) {}
       _isPlaying = false;
       _playbackError = YouTubeMusicService.formatUserFriendlyError(e);
+      _syncAudioHandlerPlayback(ProcessingState.idle);
     } finally {
       if (!_isLoadStale(requestId)) {
         _isLoadingTrack = false;
-        notifyListeners();
+        _safeNotify();
       }
     }
   }
 
   /// Automatically re-resolves a fresh stream or alternative video match after a mid-stream error.
   Future<void> _recoverFromStreamError(Track track, Object originalError) async {
+    final requestId = _loadRequestId;
     final resumeAt = _position;
     final vid = track.youtubeVideoId;
     debugPrint(
@@ -1287,7 +1404,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
     await Future<void>.delayed(
       Duration(milliseconds: 500 * _autoRecoveryAttempts),
     );
-    if (currentTrack?.id != track.id) {
+    if (_isLoadStale(requestId) || currentTrack?.id != track.id) {
       _isRecoveringPlayback = false;
       return;
     }
@@ -1301,6 +1418,11 @@ class AudioPlayerViewModel extends ChangeNotifier {
   Future<void> retryCurrentTrack() async {
     final track = currentTrack;
     if (track == null) return;
+    if (_library.offlineMode && !track.isOfflineReady) {
+      _playbackError = 'Offline Mode is on — download this track first.';
+      _safeNotify();
+      return;
+    }
     final vid = track.youtubeVideoId;
     if (vid != null && vid.isNotEmpty) {
       _preloadedStreams.remove(vid);
@@ -1407,10 +1529,12 @@ class AudioPlayerViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> _fadeInVolume() async {
+  Future<void> _fadeInVolume(int requestId) async {
+    final startVol = effectiveVolume;
     for (var step = 3; step <= 10; step++) {
       await Future<void>.delayed(const Duration(milliseconds: 90));
-      if (!_isPlaying) break;
+      if (_isLoadStale(requestId) || !_isPlaying || _inCrossfadeWindow) break;
+      if ((effectiveVolume - startVol).abs() > 0.01) break;
       try {
         await _player.setVolume((step / 10).clamp(0.25, 1.0) * effectiveVolume);
       } catch (_) {}
@@ -1541,14 +1665,30 @@ class AudioPlayerViewModel extends ChangeNotifier {
       return;
     }
     if (_player.processingState == ProcessingState.completed) {
+      _scrobbleSubmitted = false;
+      _scrobbleStartedAt = DateTime.now();
+      _lastStatSecond = -1;
       await _player.seek(Duration.zero);
-      unawaited(_player.play().catchError((_) {}));
+      unawaited(
+        _player.play().catchError((Object e) {
+          _isPlaying = false;
+          _playbackError = YouTubeMusicService.formatUserFriendlyError(e);
+          _safeNotify();
+        }),
+      );
       return;
     }
     if (_player.playing) {
+      _pausedByInterruption = false;
       await _player.pause();
     } else {
-      unawaited(_player.play().catchError((_) {}));
+      unawaited(
+        _player.play().catchError((Object e) {
+          _isPlaying = false;
+          _playbackError = YouTubeMusicService.formatUserFriendlyError(e);
+          _safeNotify();
+        }),
+      );
     }
   }
 
@@ -1558,14 +1698,28 @@ class AudioPlayerViewModel extends ChangeNotifier {
   }
 
   Future<void> seekTo(Duration target) async {
-    _position = target;
-    positionNotifier.value = target;
-    _updateActiveLyricIndex(target);
+    final clamped = _duration > Duration.zero
+        ? (target < Duration.zero
+            ? Duration.zero
+            : (target > _duration ? _duration : target))
+        : (target < Duration.zero ? Duration.zero : target);
+    _position = clamped;
+    positionNotifier.value = clamped;
+    _updateActiveLyricIndex(clamped);
+    if (_inCrossfadeWindow) {
+      final cfSec = _library.crossfadeSeconds;
+      final remainingMs = (_duration - clamped).inMilliseconds;
+      if (cfSec <= 0 || remainingMs > cfSec * 1000) {
+        _inCrossfadeWindow = false;
+        unawaited(_player.setVolume(effectiveVolume));
+      }
+    }
     if (!_restoredSourcePending &&
         _player.processingState != ProcessingState.idle) {
-      await _player.seek(target);
+      await _player.seek(clamped);
     }
     _syncAudioHandlerPlayback(_player.processingState);
+    _syncDiscordPresence();
     unawaited(persistPlaybackSession());
   }
 
@@ -1586,16 +1740,19 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
   Future<void> skipPrevious() async {
     if (_queue.isEmpty) return;
-    if (_position.inSeconds > 4) {
-      await _player.seek(Duration.zero);
+    if (_position.inMilliseconds > 4000) {
+      await seekTo(Duration.zero);
       return;
     }
     if (_currentIndex > 0) {
       _currentIndex--;
+      await _loadAndPlayCurrent();
     } else if (_repeatMode == OffbeatRepeatMode.all) {
       _currentIndex = _queue.length - 1;
+      await _loadAndPlayCurrent();
+    } else {
+      await seekTo(Duration.zero);
     }
-    await _loadAndPlayCurrent();
   }
 
   void toggleShuffle() {
@@ -1613,20 +1770,54 @@ class AudioPlayerViewModel extends ChangeNotifier {
 
   void addToQueue(Track track) {
     _queue.add(_library.enrichTrack(track));
+    _syncAudioHandlerMetadata();
     unawaited(persistPlaybackSession());
-    notifyListeners();
+    _safeNotify();
+  }
+
+  void playNext(Track track) {
+    final enriched = _library.enrichTrack(track);
+    if (_queue.isEmpty) {
+      unawaited(playTrack(enriched));
+      return;
+    }
+    final insertAt = (_currentIndex + 1).clamp(0, _queue.length);
+    _queue.insert(insertAt, enriched);
+    _syncAudioHandlerMetadata();
+    unawaited(persistPlaybackSession());
+    _safeNotify();
+  }
+
+  void clearQueue() {
+    if (_queue.isEmpty) return;
+    final current = currentTrack;
+    if (current != null) {
+      _queue = [current];
+      _currentIndex = 0;
+    } else {
+      _queue = [];
+      _currentIndex = -1;
+    }
+    _syncAudioHandlerMetadata();
+    _syncAudioHandlerPlayback(_player.processingState);
+    unawaited(persistPlaybackSession());
+    _safeNotify();
   }
 
   void removeFromQueue(int index) {
     if (index < 0 || index >= _queue.length || index == _currentIndex) return;
     _queue.removeAt(index);
     if (index < _currentIndex) _currentIndex--;
+    _syncAudioHandlerMetadata();
+    _syncAudioHandlerPlayback(_player.processingState);
     unawaited(persistPlaybackSession());
-    notifyListeners();
+    _safeNotify();
   }
 
   void reorderQueue(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _queue.length) return;
     if (oldIndex < newIndex) newIndex--;
+    if (newIndex < 0 || newIndex >= _queue.length || oldIndex == newIndex) return;
     final item = _queue.removeAt(oldIndex);
     _queue.insert(newIndex, item);
     if (oldIndex == _currentIndex) {
@@ -1636,27 +1827,35 @@ class AudioPlayerViewModel extends ChangeNotifier {
     } else if (oldIndex > _currentIndex && newIndex <= _currentIndex) {
       _currentIndex++;
     }
+    _syncAudioHandlerMetadata();
+    _syncAudioHandlerPlayback(_player.processingState);
     unawaited(persistPlaybackSession());
-    notifyListeners();
+    _safeNotify();
   }
 
   void setSleepTimer(Duration? duration) {
     _sleepTimer?.cancel();
     _sleepAfterCurrentTrack = false;
     _sleepRemaining = duration;
-    notifyListeners();
+    _safeNotify();
     if (duration == null) return;
 
     _sleepTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
       if (_sleepRemaining == null || _sleepRemaining!.inSeconds <= 1) {
         timer.cancel();
         _sleepRemaining = null;
-        _player.pause();
-        notifyListeners();
+        _loadRequestId++;
+        _isLoadingTrack = false;
+        unawaited(_player.pause().catchError((_) {}));
+        _safeNotify();
         return;
       }
       _sleepRemaining = _sleepRemaining! - const Duration(seconds: 1);
-      notifyListeners();
+      _safeNotify();
     });
   }
 
@@ -1664,11 +1863,16 @@ class AudioPlayerViewModel extends ChangeNotifier {
     _sleepTimer?.cancel();
     _sleepRemaining = null;
     _sleepAfterCurrentTrack = enabled;
-    notifyListeners();
+    _safeNotify();
   }
 
   /// Searches top YT Music audio candidates so user can switch wrong track matches.
   Future<List<TrackSourceCandidate>> fetchSourceCandidates(Track track) {
+    if (_library.offlineMode) {
+      return Future<List<TrackSourceCandidate>>.error(
+        StateError('Offline Mode is on — go online to search alternate sources.'),
+      );
+    }
     return _youtube.searchCandidates(
       '${track.title} ${track.artist}',
       expectedTitle: track.title,
@@ -1678,7 +1882,7 @@ class AudioPlayerViewModel extends ChangeNotifier {
     );
   }
 
-  /// Applies a user-selected YT Music match and replays immediately.
+  /// Applies a user-selected YT Music match and replays immediately (bypassing any cached local copy).
   Future<void> switchTrackSource(
     Track track,
     TrackSourceCandidate candidate,
@@ -1690,54 +1894,88 @@ class AudioPlayerViewModel extends ChangeNotifier {
           ? candidate.durationSeconds
           : track.durationSeconds,
       sourceType: TrackSourceType.ytStream,
+      clearLocalPath: true,
     );
     if (currentTrack?.id == track.id) {
       _queue[_currentIndex] = updated;
-      await _loadAndPlayCurrent();
+      await _loadAndPlayCurrent(preferStreamOverride: true);
     }
   }
 
   Future<void> _handleTrackCompleted() async {
-    if (_sleepAfterCurrentTrack) {
-      _sleepAfterCurrentTrack = false;
-      _isPlaying = false;
-      await _player.pause();
-      await _player.seek(Duration.zero);
-      notifyListeners();
-      return;
+    if (_isHandlingCompletion || _disposed) return;
+    _isHandlingCompletion = true;
+    try {
+      _inCrossfadeWindow = false;
+      if (_sleepAfterCurrentTrack) {
+        _sleepAfterCurrentTrack = false;
+        _isPlaying = false;
+        await _player.pause();
+        await _player.seek(Duration.zero);
+        _safeNotify();
+        return;
+      }
+      if (_repeatMode == OffbeatRepeatMode.one) {
+        _scrobbleSubmitted = false;
+        _scrobbleStartedAt = DateTime.now();
+        _lastStatSecond = -1;
+        await _player.setVolume(effectiveVolume);
+        await _player.seek(Duration.zero);
+        unawaited(_player.play().catchError((_) {}));
+        return;
+      }
+      await skipNext();
+    } finally {
+      _isHandlingCompletion = false;
     }
-    if (_repeatMode == OffbeatRepeatMode.one) {
-      await _player.seek(Duration.zero);
-      unawaited(_player.play().catchError((_) {}));
-      return;
-    }
-    await skipNext();
   }
 
-  Future<void> _loadLyrics(Track track) async {
-    final result = await _lyricsService.fetchLyrics(track);
-    if (currentTrack?.id == track.id) {
-      _romanizedLyrics = result.lines;
-      _originalLyrics = result.originalLines;
-      _hasAlternateScript = result.hasAlternateScript;
-      _updateActiveLyricIndex(_position);
-      notifyListeners();
+  Future<void> _loadLyrics(Track track, {required int requestId}) async {
+    if (_library.offlineMode &&
+        (track.cachedLyricsLrc == null || track.cachedLyricsLrc!.isEmpty)) {
+      return;
     }
+    try {
+      final result = await _lyricsService.fetchLyrics(track);
+      if (!_isLoadStale(requestId) && currentTrack?.id == track.id) {
+        _romanizedLyrics = result.lines;
+        _originalLyrics = result.originalLines;
+        _hasAlternateScript = result.hasAlternateScript;
+        _updateActiveLyricIndex(_position);
+        _safeNotify();
+      }
+    } catch (_) {}
   }
 
-  Future<void> _loadSponsorBlock(String videoId) async {
-    final segments = await _sponsorBlock.fetchMusicSkipSegments(videoId);
-    if (currentTrack?.youtubeVideoId == videoId) {
-      _skipSegments = segments;
-    }
+  Future<void> _loadSponsorBlock(String videoId, {required int requestId}) async {
+    try {
+      final segments = await _sponsorBlock.fetchMusicSkipSegments(videoId);
+      if (!_isLoadStale(requestId) &&
+          _library.sponsorBlockEnabled &&
+          currentTrack?.youtubeVideoId == videoId) {
+        _skipSegments = segments;
+      }
+    } catch (_) {}
   }
 
   void _checkSponsorBlockSkip(Duration pos) {
-    if (_skipSegments.isEmpty) return;
+    if (!_library.sponsorBlockEnabled ||
+        _skipSegments.isEmpty ||
+        _sponsorBlockSeekInFlight) {
+      return;
+    }
     final sec = pos.inMilliseconds / 1000.0;
     for (final seg in _skipSegments) {
       if (sec >= seg.startSec && sec < seg.endSec - 0.5) {
-        _player.seek(Duration(milliseconds: (seg.endSec * 1000).round()));
+        _sponsorBlockSeekInFlight = true;
+        final target = Duration(milliseconds: (seg.endSec * 1000).round());
+        _position = target;
+        positionNotifier.value = target;
+        unawaited(
+          _player.seek(target).catchError((_) {}).whenComplete(() {
+            _sponsorBlockSeekInFlight = false;
+          }),
+        );
         break;
       }
     }
@@ -1748,21 +1986,22 @@ class AudioPlayerViewModel extends ChangeNotifier {
     _autoRadioTimer?.cancel();
     _preloadTimer = Timer(const Duration(seconds: 4), () {
       if (_isLoadStale(requestId)) return;
-      unawaited(_preloadNextTrack());
+      unawaited(_preloadNextTrack(requestId));
     });
     _autoRadioTimer = Timer(const Duration(seconds: 2), () {
       if (_isLoadStale(requestId)) return;
-      unawaited(_fillAutoRadioIfNeeded());
+      unawaited(_fillAutoRadioIfNeeded(requestId));
     });
   }
 
-  Future<void> _preloadNextTrack() async {
+  Future<void> _preloadNextTrack(int requestId) async {
     if (_currentIndex + 1 >= _queue.length) return;
-    if (_library.hasActiveDownloads) return;
-    final next = _queue[_currentIndex + 1];
-    if (next.isOfflineReady || _library.offlineMode) return;
+    if (_library.hasActiveDownloads || _library.offlineMode) return;
+    final next = _library.enrichTrack(_queue[_currentIndex + 1]);
+    if (next.isOfflineReady) return;
     try {
       final resolved = await _youtube.resolveBestMatch(next);
+      if (_isLoadStale(requestId)) return;
       final vid = resolved.youtubeVideoId;
       if (vid == null) return;
       final existing = _preloadedStreams[vid];
@@ -1778,6 +2017,10 @@ class AudioPlayerViewModel extends ChangeNotifier {
         vid,
         qualityTier: streamTier,
       );
+      if (_isLoadStale(requestId)) return;
+      if (_preloadedStreams.length >= 20) {
+        _preloadedStreams.remove(_preloadedStreams.keys.first);
+      }
       _preloadedStreams[vid] = (
         url: stream.streamUrl,
         headers: stream.headers,
@@ -1788,31 +2031,65 @@ class AudioPlayerViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _fillAutoRadioIfNeeded() async {
+  Future<void> _fillAutoRadioIfNeeded(int requestId) async {
     if (!_library.autoRadio || _library.offlineMode) return;
     if (_currentIndex < _queue.length - 1) return;
     final vid = currentTrack?.youtubeVideoId;
     if (vid == null || vid.isEmpty) return;
     try {
       final related = await _youtube.fetchRelatedTracks(vid, limit: 5);
+      if (_isLoadStale(requestId) ||
+          !_library.autoRadio ||
+          _library.offlineMode) {
+        return;
+      }
       final existingIds = _queue.map((t) => t.id).toSet();
       final fresh = related.where((t) => !existingIds.contains(t.id)).toList();
       if (fresh.isNotEmpty) {
         _queue.addAll(fresh);
+        _syncAudioHandlerMetadata();
         unawaited(persistPlaybackSession());
-        notifyListeners();
+        _safeNotify();
       }
     } catch (_) {}
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _loadRequestId++;
     _library.removeListener(_libraryListener);
     _discordRpc.dispose();
     unawaited(persistPlaybackSession());
     _sleepTimer?.cancel();
     _preloadTimer?.cancel();
     _autoRadioTimer?.cancel();
+    unawaited(_becomingNoisySub?.cancel());
+    unawaited(_interruptionSub?.cancel());
+    if (_isWindows) {
+      try {
+        _windowsDesktopChannel.setMethodCallHandler(null);
+      } catch (_) {}
+    }
+    if (_isAndroid) {
+      try {
+        _widgetActionsChannel.setMethodCallHandler(null);
+        _audioFxChannel.setMethodCallHandler(null);
+      } catch (_) {}
+    }
+    final handler = offbeatAudioHandler;
+    if (handler != null) {
+      handler.onPlayRequested = null;
+      handler.onPauseRequested = null;
+      handler.onSkipNextRequested = null;
+      handler.onSkipPreviousRequested = null;
+      handler.onSeekRequested = null;
+      handler.onStopRequested = null;
+      handler.onTaskRemovedRequested = null;
+      handler.onGetChildrenRequested = null;
+      handler.onPlayFromMediaIdRequested = null;
+      handler.onSearchRequested = null;
+    }
     for (final sub in _playerSubscriptions) {
       unawaited(sub.cancel());
     }

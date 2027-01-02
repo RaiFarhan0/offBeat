@@ -73,13 +73,16 @@ class _ShareCardSheetBodyState extends State<_ShareCardSheetBody> {
     final subColor = fgColor.withValues(alpha: 0.72);
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Text(
                   'Share Card',
@@ -89,20 +92,20 @@ class _ShareCardSheetBodyState extends State<_ShareCardSheetBody> {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
                     _StyleDot(
                       label: 'Dark',
                       selected: _styleIndex == 0,
                       onTap: () => setState(() => _styleIndex = 0),
                     ),
-                    const SizedBox(width: 6),
                     _StyleDot(
                       label: 'Accent',
                       selected: _styleIndex == 1,
                       onTap: () => setState(() => _styleIndex = 1),
                     ),
-                    const SizedBox(width: 6),
                     _StyleDot(
                       label: 'Light',
                       selected: _styleIndex == 2,

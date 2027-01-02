@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 /// Local HTTP loopback server capturing Spotify OAuth PKCE redirects on Desktop.
@@ -14,42 +15,71 @@ class SpotifyLoopbackServer {
   HttpServer? _server;
   StreamSubscription<HttpRequest>? _subscription;
   Completer<String?>? _codeCompleter;
+  bool _disposing = false;
 
-  Future<void> start() async {
+  Future<void> start({String? expectedState}) async {
     await dispose();
-    _codeCompleter = Completer<String?>();
-    _server = await HttpServer.bind(
-      InternetAddress.loopbackIPv4,
-      port,
-      shared: true,
-    );
-    _subscription = _server!.listen((request) async {
+    final completer = Completer<String?>();
+    _codeCompleter = completer;
+    HttpServer server;
+    try {
+      server = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        port,
+        shared: false,
+      );
+    } catch (_) {
+      _codeCompleter = null;
+      rethrow;
+    }
+    if (!identical(_codeCompleter, completer)) {
+      await server.close(force: true);
+      return;
+    }
+    _server = server;
+    _subscription = server.listen((request) async {
       final path = request.uri.path;
       if (path != callbackPath) {
         request.response
           ..statusCode = HttpStatus.notFound
           ..write('Not Found');
-        await request.response.close();
+        try {
+          await request.response.close();
+        } catch (_) {}
         return;
       }
 
       final error = request.uri.queryParameters['error'];
       final code = request.uri.queryParameters['code']?.trim();
-      final ok = code != null && code.isNotEmpty && (error == null || error.isEmpty);
+      final state = request.uri.queryParameters['state'];
+      final stateOk = expectedState == null ||
+          expectedState.isEmpty ||
+          state == expectedState;
+      final ok = stateOk &&
+          code != null &&
+          code.isNotEmpty &&
+          (error == null || error.isEmpty);
+      final displayError = !stateOk
+          ? 'invalid OAuth state'
+          : (error ?? 'missing code');
 
       request.response
         ..statusCode = ok ? HttpStatus.ok : HttpStatus.badRequest
         ..headers.contentType = ContentType.html
-        ..write(_buildCallbackHtml(ok: ok, error: error));
-      await request.response.close();
+        ..headers.set('X-Content-Type-Options', 'nosniff')
+        ..headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'")
+        ..write(_buildCallbackHtml(ok: ok, error: ok ? null : displayError));
+      try {
+        await request.response.close();
+      } catch (_) {}
 
-      final completer = _codeCompleter;
-      if (completer != null && !completer.isCompleted) {
+      final activeCompleter = _codeCompleter;
+      if (activeCompleter != null && !activeCompleter.isCompleted) {
         if (ok) {
-          completer.complete(code);
+          activeCompleter.complete(code);
         } else {
-          completer.completeError(
-            StateError('Spotify authorization failed: ${error ?? 'missing code'}'),
+          activeCompleter.completeError(
+            StateError('Spotify authorization failed: $displayError'),
           );
         }
       }
@@ -76,22 +106,31 @@ class SpotifyLoopbackServer {
   }
 
   Future<void> dispose() async {
-    final completer = _codeCompleter;
-    if (completer != null && !completer.isCompleted) {
-      completer.complete(null);
+    if (_disposing) return;
+    _disposing = true;
+    try {
+      final completer = _codeCompleter;
+      final sub = _subscription;
+      final server = _server;
+      _codeCompleter = null;
+      _subscription = null;
+      _server = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(null);
+      }
+      await sub?.cancel();
+      await server?.close(force: true);
+    } finally {
+      _disposing = false;
     }
-    _codeCompleter = null;
-    await _subscription?.cancel();
-    _subscription = null;
-    await _server?.close(force: true);
-    _server = null;
   }
 
   String _buildCallbackHtml({required bool ok, String? error}) {
     final title = ok ? 'Spotify Connected' : 'Authorization Failed';
+    final safeError = const HtmlEscape().convert(error ?? 'missing code');
     final msg = ok
         ? 'Authorization captured successfully. You can close this tab and return to offBeat.'
-        : 'Spotify returned an error (${error ?? 'missing code'}). Return to offBeat and try again.';
+        : 'Spotify returned an error ($safeError). Return to offBeat and try again.';
     final accent = ok ? '#1DB954' : '#EF4444';
     return '''
 <!doctype html>

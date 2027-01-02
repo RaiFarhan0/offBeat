@@ -690,7 +690,10 @@ class SpotifyWebSessionClient {
         if (!uri.startsWith('spotify:album:')) continue;
         final id = uri.split(':').last;
         final card = _parseAlbumDataToCard(data, id: id, uri: uri);
-        if (card != null && seen.add(card.id)) out.add(card);
+        if (card != null && seen.add(card.id)) {
+          out.add(card);
+          if (out.length >= maxItems) break;
+        }
       }
       offset += items.length;
       if (items.isEmpty ||
@@ -736,7 +739,10 @@ class SpotifyWebSessionClient {
         if (!uri.startsWith('spotify:artist:')) continue;
         final id = uri.split(':').last;
         final card = _parseArtistDataToCard(data, id: id, uri: uri);
-        if (card != null && seen.add(card.id)) out.add(card);
+        if (card != null && seen.add(card.id)) {
+          out.add(card);
+          if (out.length >= maxItems) break;
+        }
       }
       offset += items.length;
       if (items.isEmpty ||
@@ -1025,10 +1031,14 @@ class SpotifyWebSessionClient {
       final isPersistedNotFound = errors.any((e) {
         final msg = e.toString().toLowerCase();
         return msg.contains('persistedquerynotfound') ||
-            msg.contains('persisted query');
+            msg.contains('persisted_query_not_found') ||
+            msg.contains('persisted query not found');
       });
 
       if (isPersistedNotFound) {
+        if (_acceptedHashes[operation] == hash) {
+          _acceptedHashes.remove(operation);
+        }
         if (!triedHashRefresh) {
           triedHashRefresh = true;
           await _refreshRemoteHashesIfNeeded();
@@ -1063,6 +1073,8 @@ class SpotifyWebSessionClient {
   ) async {
     var active = session;
     var refreshedAuth = false;
+    var rateLimitRetries = 0;
+    const maxRateLimitRetries = 3;
 
     while (true) {
       active = await ensureValidSession(active);
@@ -1112,6 +1124,10 @@ class SpotifyWebSessionClient {
         );
       }
       if (res.statusCode == 429) {
+        if (rateLimitRetries >= maxRateLimitRetries) {
+          throw StateError('Spotify rate limit reached (HTTP 429). Try again shortly.');
+        }
+        rateLimitRetries++;
         final retryAfterSec =
             int.tryParse(res.headers['retry-after'] ?? '') ?? 2;
         await Future<void>.delayed(
@@ -1150,10 +1166,10 @@ class SpotifyWebSessionClient {
   Future<void> _refreshRemoteHashesIfNeeded() async {
     final now = _clockMs();
     if (_lastHashesRefreshMs != null &&
+        now >= _lastHashesRefreshMs! &&
         now - _lastHashesRefreshMs! < 10 * 60 * 1000) {
       return;
     }
-    _lastHashesRefreshMs = now;
     try {
       final res = await _client
           .get(
@@ -1166,6 +1182,7 @@ class SpotifyWebSessionClient {
       if (decoded is! Map<String, dynamic>) return;
       final ops = decoded['operations'];
       if (ops is! Map<String, dynamic>) return;
+      final hex64 = RegExp(r'^[0-9a-fA-F]{64}$');
       for (final entry in ops.entries) {
         final val = entry.value;
         if (val is! Map<String, dynamic>) continue;
@@ -1173,19 +1190,25 @@ class SpotifyWebSessionClient {
         final list = <String>[];
         final h = val['hash'] as String?;
         final prev = val['previous_hash'] as String?;
-        if (h != null && h.length == 64) list.add(h);
-        if (prev != null && prev.length == 64) list.add(prev);
+        if (h != null && hex64.hasMatch(h)) list.add(h);
+        if (prev != null && hex64.hasMatch(prev) && prev != h) list.add(prev);
         if (list.isNotEmpty) {
           _remoteHashes[entry.key] = list;
         }
       }
+      _lastHashesRefreshMs = _clockMs();
     } catch (_) {}
   }
 
   String _cookieHeader(SpotifyWebSession session) {
-    final parts = <String>['sp_dc=${session.spDc}'];
+    String cleanCookie(String v) =>
+        v.replaceAll(RegExp(r'[\r\n;\s]+'), '').trim();
+    final parts = <String>['sp_dc=${cleanCookie(session.spDc)}'];
     if (session.spT != null && session.spT!.isNotEmpty) {
-      parts.add('sp_t=${session.spT}');
+      final cleanedT = cleanCookie(session.spT!);
+      if (cleanedT.isNotEmpty) {
+        parts.add('sp_t=$cleanedT');
+      }
     }
     return parts.join('; ');
   }
@@ -1941,15 +1964,24 @@ class SpotifyWebSessionClient {
         );
         continue;
       }
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        throw SpotifySessionExpiredException(
+          'Spotify session expired (HTTP ${res.statusCode}). Please sign in again.',
+        );
+      }
       if (res.statusCode == 429) {
         throw StateError('Spotify rate limit reached. Try again shortly.');
       }
       if (res.statusCode < 200 || res.statusCode >= 300) {
         throw StateError('Spotify $path failed (HTTP ${res.statusCode}).');
       }
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is! Map) {
+        throw StateError('Unexpected Spotify response for $path.');
+      }
       return (
         session: active,
-        data: jsonDecode(res.body) as Map<String, dynamic>,
+        data: Map<String, dynamic>.from(decoded),
       );
     }
   }
@@ -2075,10 +2107,11 @@ class SpotifyWebSessionClient {
   static List<SpotifyHomeCategory> _parseBrowseCategories(
     Map<String, dynamic> data,
   ) {
-    final sections =
-        (data['browse'] as Map<String, dynamic>?)?['sections']?['items']
-            as List<dynamic>? ??
-            const [];
+    final browse = data['browse'];
+    final sectionsObj = browse is Map ? browse['sections'] : null;
+    final sections = (sectionsObj is Map && sectionsObj['items'] is List)
+        ? sectionsObj['items'] as List
+        : const [];
     final out = <SpotifyHomeCategory>[];
     final seen = <String>{};
     for (final sec in sections.whereType<Map<String, dynamic>>()) {
@@ -2144,8 +2177,8 @@ class SpotifyWebSessionClient {
     for (final item in items) {
       if (item is! Map<String, dynamic>) continue;
       final sources = item['sources'] as List<dynamic>?;
-      if (sources != null && sources.isNotEmpty) {
-        final url = (sources.first as Map<String, dynamic>?)?['url'] as String?;
+      if (sources is List && sources.isNotEmpty && sources.first is Map) {
+        final url = (sources.first as Map)['url'] as String?;
         if (url != null && url.isNotEmpty) return url;
       }
     }

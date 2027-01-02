@@ -242,8 +242,10 @@ class _StatsScreenState extends State<StatsScreen> {
                             ),
                             child: Column(
                               children: topArtists.map((entry) {
+                                final safeMax =
+                                    maxArtistCount > 0 ? maxArtistCount : 1;
                                 final ratio =
-                                    (entry.count / maxArtistCount).clamp(0.08, 1.0);
+                                    (entry.count / safeMax).clamp(0.08, 1.0);
                                 return Padding(
                                   padding: const EdgeInsets.only(bottom: 10),
                                   child: Column(
@@ -425,10 +427,27 @@ class _StatsScreenState extends State<StatsScreen> {
           }).toList(),
         ),
         const SizedBox(height: 14),
-        if (library.loadingSpotifyTop)
+        if (library.offlineMode)
+          const _EmptyStatsCard(
+            text: 'Offline Mode is on — go online to load Spotify Top stats.',
+          )
+        else if (library.loadingSpotifyTop)
           const OffbeatSkeletonList(itemCount: 5)
         else if (library.spotifyTopError != null)
-          _EmptyStatsCard(text: library.spotifyTopError!)
+          Column(
+            children: [
+              _EmptyStatsCard(text: library.spotifyTopError!),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                onPressed: () => library.loadSpotifyTopStats(
+                  range: library.spotifyTopRange,
+                  forceRefresh: true,
+                ),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Retry'),
+              ),
+            ],
+          )
         else ...[
           Text(
             'SPOTIFY TOP ARTISTS',
@@ -462,19 +481,22 @@ class _StatsScreenState extends State<StatsScreen> {
                             shape: BoxShape.circle,
                             color: p.card,
                             border: Border.all(color: p.border),
-                            image: artist.imageUrl != null &&
-                                    artist.imageUrl!.isNotEmpty
-                                ? DecorationImage(
-                                    image: NetworkImage(artist.imageUrl!),
-                                    fit: BoxFit.cover,
-                                  )
-                                : null,
                           ),
-                          alignment: Alignment.center,
-                          child: artist.imageUrl == null ||
-                                  artist.imageUrl!.isEmpty
-                              ? Icon(Icons.person_rounded, color: p.mutedInk)
-                              : null,
+                          child: ClipOval(
+                            child: artist.imageUrl != null &&
+                                    artist.imageUrl!.isNotEmpty
+                                ? Image.network(
+                                    artist.imageUrl!,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 144,
+                                    cacheHeight: 144,
+                                    errorBuilder: (_, _, _) => Icon(
+                                      Icons.person_rounded,
+                                      color: p.mutedInk,
+                                    ),
+                                  )
+                                : Icon(Icons.person_rounded, color: p.mutedInk),
+                          ),
                         ),
                         const SizedBox(height: 6),
                         Text(

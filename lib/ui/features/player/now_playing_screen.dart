@@ -3,6 +3,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../../data/services/music_metadata_service.dart';
+import '../../../data/services/youtube_music_service.dart';
 import '../../../domain/models/sync_state.dart';
 import '../../../domain/models/track.dart';
 import '../../core/motion_widgets.dart';
@@ -78,7 +79,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
               spring: OffbeatMotion.sheetSpring,
               reduceMotion: OffbeatMotion.reduceMotion(context),
             ).whenComplete(() {
-              if (mounted) Navigator.of(context).pop();
+              if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+                Navigator.of(context).pop();
+              }
             });
             return;
           }
@@ -241,10 +244,13 @@ class NowPlayingPanel extends StatelessWidget {
         final dspLabel = (player.equalizerEnabled || player.playbackSpeed != 1.0)
             ? 'DSP ${player.playbackSpeed.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}x'
             : 'DSP (EQ & Speed)';
+        final sleepRemaining = player.sleepRemaining;
         final sleepLabel = player.sleepAfterCurrentTrack
             ? 'Sleep (End Track)'
-            : (player.sleepRemaining != null
-                ? 'Sleep (${player.sleepRemaining!.inMinutes}m)'
+            : (sleepRemaining != null
+                ? (sleepRemaining.inSeconds < 60
+                    ? 'Sleep (${sleepRemaining.inSeconds.clamp(1, 59)}s)'
+                    : 'Sleep (${sleepRemaining.inMinutes}m)')
                 : 'Sleep Timer');
 
         final grad = player.dynamicGradientColors;
@@ -596,72 +602,75 @@ class NowPlayingPanel extends StatelessWidget {
           SizedBox(height: compactDesktop ? 6 : 12),
 
           // Tactile Transport Controls
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              IconButton(
-                onPressed: player.cycleRepeatMode,
-                tooltip: 'Repeat: ${player.repeatMode.name}',
-                visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
-                icon: Icon(
-                  player.repeatMode == OffbeatRepeatMode.one
-                      ? Icons.repeat_one_rounded
-                      : Icons.repeat_rounded,
-                  size: 20,
-                  color: player.repeatMode == OffbeatRepeatMode.off ? p.mutedInk : p.ink,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  onPressed: player.cycleRepeatMode,
+                  tooltip: 'Repeat: ${player.repeatMode.name}',
+                  visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
+                  icon: Icon(
+                    player.repeatMode == OffbeatRepeatMode.one
+                        ? Icons.repeat_one_rounded
+                        : Icons.repeat_rounded,
+                    size: 20,
+                    color: player.repeatMode == OffbeatRepeatMode.off ? p.mutedInk : p.ink,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: 'Previous track',
-                onPressed: player.skipPrevious,
-                visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
-                icon: Icon(Icons.skip_previous_rounded, size: 28, color: p.ink),
-              ),
-              const SizedBox(width: 8),
-              Semantics(
-                button: true,
-                label: player.isPlaying ? 'Pause' : 'Play',
-                child: OffbeatTapScale(
-                  onTap: player.togglePlayPause,
-                  child: Container(
-                    width: compactDesktop ? 56 : 64,
-                    height: compactDesktop ? 56 : 64,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(
-                        player.isPlaying ? 20 : 32,
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Previous track',
+                  onPressed: player.skipPrevious,
+                  visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
+                  icon: Icon(Icons.skip_previous_rounded, size: 28, color: p.ink),
+                ),
+                const SizedBox(width: 8),
+                Semantics(
+                  button: true,
+                  label: player.isPlaying ? 'Pause' : 'Play',
+                  child: OffbeatTapScale(
+                    onTap: player.togglePlayPause,
+                    child: Container(
+                      width: compactDesktop ? 56 : 64,
+                      height: compactDesktop ? 56 : 64,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(
+                          player.isPlaying ? 20 : 32,
+                        ),
+                        color: p.accent,
                       ),
-                      color: p.accent,
-                    ),
-                    child: Center(
-                      child: OffbeatPlayPauseIcon(
-                        isPlaying: player.isPlaying,
-                        color: p.onAccent,
-                        size: compactDesktop ? 28 : 32,
+                      child: Center(
+                        child: OffbeatPlayPauseIcon(
+                          isPlaying: player.isPlaying,
+                          color: p.onAccent,
+                          size: compactDesktop ? 28 : 32,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: 'Next track',
-                onPressed: player.skipNext,
-                visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
-                icon: Icon(Icons.skip_next_rounded, size: 28, color: p.ink),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                onPressed: player.toggleShuffle,
-                tooltip: 'Shuffle',
-                visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
-                icon: Icon(
-                  Icons.shuffle_rounded,
-                  size: 20,
-                  color: player.shuffle ? p.ink : p.mutedInk,
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Next track',
+                  onPressed: player.skipNext,
+                  visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
+                  icon: Icon(Icons.skip_next_rounded, size: 28, color: p.ink),
                 ),
-              ),
-            ],
+                const SizedBox(width: 8),
+                IconButton(
+                  onPressed: player.toggleShuffle,
+                  tooltip: 'Shuffle',
+                  visualDensity: isDesktopPane ? VisualDensity.compact : VisualDensity.standard,
+                  icon: Icon(
+                    Icons.shuffle_rounded,
+                    size: 20,
+                    color: player.shuffle ? p.ink : p.mutedInk,
+                  ),
+                ),
+              ],
+            ),
           ),
 
           if (isDesktopPane) ...[
@@ -1033,6 +1042,15 @@ class NowPlayingPanel extends StatelessWidget {
 
   Future<void> _openSwitchSourceSheet(BuildContext context, Track track) async {
     final p = context.palette;
+    if (library.offlineMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Offline Mode is on. Go online to switch audio sources.'),
+        ),
+      );
+      return;
+    }
+    final candidatesFuture = player.fetchSourceCandidates(track);
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: p.canvas,
@@ -1040,117 +1058,128 @@ class NowPlayingPanel extends StatelessWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return FutureBuilder<List<TrackSourceCandidate>>(
-          future: player.fetchSourceCandidates(track),
-          builder: (ctx, snap) {
-            return Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Switch Audio Source (YT Music)',
-                    style: TextStyle(
-                      color: p.ink,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
+        return SafeArea(
+          child: FutureBuilder<List<TrackSourceCandidate>>(
+            future: candidatesFuture,
+            builder: (ctx, snap) {
+              return Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Switch Audio Source (YT Music)',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Pick the exact official audio version for "${track.title}".',
-                    style: TextStyle(color: p.mutedInk, fontSize: 12),
-                  ),
-                  const SizedBox(height: 14),
-                  if (snap.connectionState == ConnectionState.waiting)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 28),
-                      child: Center(
-                        child: CircularProgressIndicator(strokeWidth: 2, color: p.ink),
-                      ),
-                    )
-                  else if (snap.hasError || !snap.hasData || snap.data!.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 20),
-                      child: Text(
-                        'Could not load alternative YouTube Music matches.',
-                        style: TextStyle(color: p.mutedInk, fontSize: 12.5),
-                      ),
-                    )
-                  else
-                    ...snap.data!.map((cand) {
-                      final isSelected = track.youtubeVideoId == cand.videoId;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: OffbeatTapScale(
-                          onTap: () {
-                            Navigator.of(ctx).pop();
-                            player.switchTrackSource(track, cand);
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: p.card,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: isSelected ? p.ink : p.border,
-                                width: isSelected ? 1.5 : 1.0,
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        cand.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: p.ink,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
+                    const SizedBox(height: 4),
+                    Text(
+                      'Pick the exact official audio version for "${track.title}".',
+                      style: TextStyle(color: p.mutedInk, fontSize: 12),
+                    ),
+                    const SizedBox(height: 14),
+                    if (snap.connectionState == ConnectionState.waiting)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: CircularProgressIndicator(strokeWidth: 2, color: p.ink),
+                        ),
+                      )
+                    else if (snap.hasError || !snap.hasData || snap.data!.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: Text(
+                          snap.hasError
+                              ? 'Could not load matches: ${YouTubeMusicService.formatUserFriendlyError(snap.error!)}'
+                              : 'Could not load alternative YouTube Music matches.',
+                          style: TextStyle(color: p.mutedInk, fontSize: 12.5),
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: snap.data!.map((cand) {
+                              final isSelected = track.youtubeVideoId == cand.videoId;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: OffbeatTapScale(
+                                  onTap: () {
+                                    Navigator.of(ctx).pop();
+                                    player.switchTrackSource(track, cand);
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: p.card,
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: isSelected ? p.ink : p.border,
+                                        width: isSelected ? 1.5 : 1.0,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                cand.title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: p.ink,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                '${cand.channelName} • ${cand.formattedDuration}',
+                                                style: TextStyle(color: p.mutedInk, fontSize: 11.5),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${cand.channelName} • ${cand.formattedDuration}',
-                                        style: TextStyle(color: p.mutedInk, fontSize: 11.5),
-                                      ),
-                                    ],
+                                        if (cand.isOfficialAudio)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: p.ink,
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              'OFFICIAL',
+                                              style: TextStyle(
+                                                color: p.onInk,
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                                if (cand.isOfficialAudio)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: p.ink,
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      'OFFICIAL',
-                                      style: TextStyle(
-                                        color: p.onInk,
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
+                              );
+                            }).toList(),
                           ),
                         ),
-                      );
-                    }),
-                ],
-              ),
-            );
-          },
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
         );
       },
     );
@@ -1165,67 +1194,80 @@ class NowPlayingPanel extends StatelessWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return AnimatedBuilder(
-          animation: player,
-          builder: (_, _) {
-            return Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Up Next Queue (${player.queue.length})',
-                    style: TextStyle(
-                      color: p.ink,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
+        return SafeArea(
+          child: AnimatedBuilder(
+            animation: player,
+            builder: (_, _) {
+              return Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Up Next Queue (${player.queue.length})',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Flexible(
-                    child: ReorderableListView.builder(
-                      shrinkWrap: true,
-                      itemCount: player.queue.length,
-                      onReorder: player.reorderQueue,
-                      itemBuilder: (_, idx) {
-                        final item = player.queue[idx];
-                        final active = idx == player.currentIndex;
-                        return ListTile(
-                          key: ValueKey('${item.id}_$idx'),
-                          dense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                          leading: OffbeatArtwork(track: item, size: 38, borderRadius: 10),
-                          title: Text(
-                            item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: p.ink,
-                              fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                              fontSize: 13,
-                            ),
+                    const SizedBox(height: 12),
+                    if (player.queue.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Center(
+                          child: Text(
+                            'Your queue is empty.',
+                            style: TextStyle(color: p.mutedInk, fontSize: 13),
                           ),
-                          subtitle: Text(
-                            item.artist,
-                            style: TextStyle(color: p.mutedInk, fontSize: 11.5),
-                          ),
-                          trailing: active
-                              ? OffbeatPlayingBars(isPlaying: player.isPlaying)
-                              : IconButton(
-                                  tooltip: 'Remove from queue',
-                                  icon: Icon(Icons.close_rounded, size: 17, color: p.mutedInk),
-                                  onPressed: () => player.removeFromQueue(idx),
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: ReorderableListView.builder(
+                          shrinkWrap: true,
+                          itemCount: player.queue.length,
+                          onReorder: player.reorderQueue,
+                          itemBuilder: (_, idx) {
+                            final item = player.queue[idx];
+                            final active = idx == player.currentIndex;
+                            return ListTile(
+                              key: ValueKey('${item.id}_$idx'),
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                              leading: OffbeatArtwork(track: item, size: 38, borderRadius: 10),
+                              title: Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: p.ink,
+                                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                                  fontSize: 13,
                                 ),
-                          onTap: () => player.playTrack(item, queueContext: player.queue),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+                              ),
+                              subtitle: Text(
+                                item.artist,
+                                style: TextStyle(color: p.mutedInk, fontSize: 11.5),
+                              ),
+                              trailing: active
+                                  ? OffbeatPlayingBars(isPlaying: player.isPlaying)
+                                  : IconButton(
+                                      tooltip: 'Remove from queue',
+                                      icon: Icon(Icons.close_rounded, size: 17, color: p.mutedInk),
+                                      onPressed: () => player.removeFromQueue(idx),
+                                    ),
+                              onTap: () => player.playTrack(item, queueContext: player.queue),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
         );
       },
     );
@@ -1272,43 +1314,66 @@ class NowPlayingPanel extends StatelessWidget {
           (const Duration(minutes: 45), '45 minutes'),
           (const Duration(minutes: 60), '60 minutes'),
         ];
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Sleep Timer',
-                style: TextStyle(color: p.ink, fontSize: 16, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 10),
-              ListTile(
-                title: Text(
-                  'End of current track',
-                  style: TextStyle(
-                    color: player.sleepAfterCurrentTrack ? p.accent : p.ink,
-                    fontSize: 14,
-                    fontWeight: player.sleepAfterCurrentTrack
-                        ? FontWeight.w700
-                        : FontWeight.w500,
-                  ),
+        final activeRemaining = player.sleepRemaining;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Sleep Timer',
+                  style: TextStyle(color: p.ink, fontSize: 16, fontWeight: FontWeight.w800),
                 ),
-                onTap: () {
-                  player.setSleepAfterCurrentTrack(true);
-                  Navigator.of(ctx).pop();
-                },
-              ),
-              ...options.map((opt) {
-                return ListTile(
-                  title: Text(opt.$2, style: TextStyle(color: p.ink, fontSize: 14)),
+                const SizedBox(height: 10),
+                ListTile(
+                  title: Text(
+                    'End of current track',
+                    style: TextStyle(
+                      color: player.sleepAfterCurrentTrack ? p.accent : p.ink,
+                      fontSize: 14,
+                      fontWeight: player.sleepAfterCurrentTrack
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                    ),
+                  ),
+                  trailing: player.sleepAfterCurrentTrack
+                      ? Icon(Icons.check_rounded, color: p.accent, size: 18)
+                      : null,
                   onTap: () {
-                    player.setSleepTimer(opt.$1);
+                    player.setSleepAfterCurrentTrack(true);
                     Navigator.of(ctx).pop();
                   },
-                );
-              }),
-            ],
+                ),
+                ...options.map((opt) {
+                  final dur = opt.$1;
+                  final isSelected = dur == null
+                      ? (!player.sleepAfterCurrentTrack && activeRemaining == null)
+                      : (!player.sleepAfterCurrentTrack &&
+                          activeRemaining != null &&
+                          activeRemaining <= dur &&
+                          activeRemaining > dur - const Duration(minutes: 15));
+                  return ListTile(
+                    title: Text(
+                      opt.$2,
+                      style: TextStyle(
+                        color: isSelected ? p.accent : p.ink,
+                        fontSize: 14,
+                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    trailing: isSelected
+                        ? Icon(Icons.check_rounded, color: p.accent, size: 18)
+                        : null,
+                    onTap: () {
+                      player.setSleepTimer(dur);
+                      Navigator.of(ctx).pop();
+                    },
+                  );
+                }),
+              ],
+            ),
           ),
         );
       },
@@ -1330,18 +1395,35 @@ class NowPlayingPanel extends StatelessWidget {
   }
 
   Future<void> _openAlbumView(BuildContext context, Track track) async {
+    if (library.offlineMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Offline Mode is on. Turn it off to load album details.'),
+        ),
+      );
+      return;
+    }
     final svc = metadata ?? MusicMetadataService();
+    var spinnerOpen = true;
+    void closeSpinner() {
+      if (spinnerOpen && context.mounted) {
+        spinnerOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
+
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(strokeWidth: 2),
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
       ),
     );
     try {
       final detail = await svc.findAlbumForTrack(track);
+      closeSpinner();
       if (!context.mounted) return;
-      Navigator.of(context).pop();
       if (detail == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Album details unavailable for this track.')),
@@ -1360,10 +1442,14 @@ class NowPlayingPanel extends StatelessWidget {
         ),
       );
     } catch (e) {
+      closeSpinner();
       if (!context.mounted) return;
-      Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open album: $e')),
+        SnackBar(
+          content: Text(
+            'Could not open album: ${YouTubeMusicService.formatUserFriendlyError(e)}',
+          ),
+        ),
       );
     }
   }
@@ -1652,7 +1738,11 @@ class _FullLyricsSheetBodyState extends State<_FullLyricsSheetBody>
   }
 
   void _applySpringScroll() {
-    if (_userDragging || !widget.scrollController.hasClients) return;
+    if (_userDragging ||
+        !widget.scrollController.hasClients ||
+        widget.scrollController.positions.length != 1) {
+      return;
+    }
     final maxScroll = widget.scrollController.position.maxScrollExtent;
     final next = _scrollSpringCtrl.value.clamp(0.0, maxScroll);
     widget.scrollController.jumpTo(next);
@@ -1666,7 +1756,7 @@ class _FullLyricsSheetBodyState extends State<_FullLyricsSheetBody>
   void _scrollToActive({required bool jump}) {
     if (!mounted) return;
     final ctrl = widget.scrollController;
-    if (!ctrl.hasClients) return;
+    if (!ctrl.hasClients || ctrl.positions.length != 1) return;
     final idx = widget.player.activeLyricIndexNotifier.value;
     if (idx < 0) return;
     final viewport = ctrl.position.viewportDimension;
@@ -1999,6 +2089,23 @@ class _PlayerSeekBar extends StatefulWidget {
 
 class _PlayerSeekBarState extends State<_PlayerSeekBar> {
   double? _dragFraction;
+  String? _lastTrackId;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastTrackId = widget.player.currentTrack?.id;
+  }
+
+  @override
+  void didUpdateWidget(covariant _PlayerSeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final currentId = widget.player.currentTrack?.id;
+    if (currentId != _lastTrackId) {
+      _lastTrackId = currentId;
+      _dragFraction = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

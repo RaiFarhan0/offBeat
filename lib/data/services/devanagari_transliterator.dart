@@ -77,7 +77,19 @@ class DevanagariTransliterator {
     'ढ़': 'rh',
     'फ़': 'f',
     'य़': 'y',
+    // NFC precomposed nukta consonants (U+0958–U+095F)
+    '\u0958': 'q',
+    '\u0959': 'kh',
+    '\u095A': 'gh',
+    '\u095B': 'z',
+    '\u095C': 'r',
+    '\u095D': 'rh',
+    '\u095E': 'f',
+    '\u095F': 'y',
     'ळ': 'l',
+  };
+
+  static const Map<String, String> _conjuncts = {
     'क्ष': 'ksh',
     'त्र': 'tr',
     'ज्ञ': 'gy',
@@ -97,6 +109,34 @@ class DevanagariTransliterator {
     final runes = input.runes.toList();
 
     for (var i = 0; i < runes.length; i++) {
+      // Match 3-rune conjuncts (क्ष, त्र, ज्ञ) before single-rune lookup.
+      if (i + 2 < runes.length) {
+        final tri = String.fromCharCodes([runes[i], runes[i + 1], runes[i + 2]]);
+        final conj = _conjuncts[tri];
+        if (conj != null) {
+          final nextAfter = i + 3 < runes.length ? String.fromCharCode(runes[i + 3]) : '';
+          i += 2;
+          if (_matras.containsKey(nextAfter)) {
+            out.write(conj);
+            out.write(_matras[nextAfter]);
+            i++;
+          } else if (nextAfter == _virama) {
+            out.write(conj);
+            i++;
+          } else {
+            out.write(conj);
+            final isWordEnd = nextAfter.isEmpty ||
+                !(_consonants.containsKey(nextAfter) ||
+                    _vowels.containsKey(nextAfter) ||
+                    nextAfter == _anusvara ||
+                    nextAfter == _chandrabindu ||
+                    nextAfter == _visarga);
+            if (!isWordEnd) out.write('a');
+          }
+          continue;
+        }
+      }
+
       final ch = String.fromCharCode(runes[i]);
 
       if (_vowels.containsKey(ch)) {
@@ -106,6 +146,7 @@ class DevanagariTransliterator {
 
       // Check consonant (+ optional nukta)
       String? baseConsonant;
+      final startIdx = i;
       if (_consonants.containsKey(ch)) {
         baseConsonant = _consonants[ch];
         if (i + 1 < runes.length && String.fromCharCode(runes[i + 1]) == _nukta) {
@@ -129,14 +170,20 @@ class DevanagariTransliterator {
           i++;
         } else {
           // Determine whether trailing schwa 'a' should be dropped at word end.
-          final isWordEnd = next.isEmpty || !(_consonants.containsKey(next) || _matras.containsKey(next) || next == _anusvara || next == _chandrabindu);
+          final isWordEnd = next.isEmpty ||
+              !(_consonants.containsKey(next) ||
+                  _vowels.containsKey(next) ||
+                  _matras.containsKey(next) ||
+                  next == _anusvara ||
+                  next == _chandrabindu ||
+                  next == _visarga);
           out.write(baseConsonant);
           if (!isWordEnd) {
             out.write('a');
-          } else if (baseConsonant.length == 1 && i > 0) {
-            // Keep implicit 'a' only if preceded by virama (cluster at end).
-            final prev = String.fromCharCode(runes[i - 1]);
-            if (prev == _virama) out.write('a');
+          } else if (startIdx > 0 &&
+              String.fromCharCode(runes[startIdx - 1]) == _virama) {
+            // Keep implicit 'a' on final cluster preceded by virama.
+            out.write('a');
           }
         }
         continue;

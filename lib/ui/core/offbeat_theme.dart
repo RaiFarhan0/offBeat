@@ -182,8 +182,13 @@ class OffbeatPalette extends ThemeExtension<OffbeatPalette> {
 }
 
 extension OffbeatThemeContext on BuildContext {
-  OffbeatPalette get palette =>
-      Theme.of(this).extension<OffbeatPalette>() ?? OffbeatPalette.light;
+  OffbeatPalette get palette {
+    final theme = Theme.of(this);
+    return theme.extension<OffbeatPalette>() ??
+        (theme.brightness == Brightness.dark
+            ? OffbeatPalette.dark
+            : OffbeatPalette.light);
+  }
 
   ColorScheme get m3 => Theme.of(this).colorScheme;
 }
@@ -226,12 +231,24 @@ class OffbeatTheme {
       dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
     );
 
-    final primary = hsl
+    var primary = hsl
         .withSaturation(hsl.saturation.clamp(isDark ? 0.56 : 0.60, 0.80))
-        .withLightness(isDark ? 0.67 : 0.42)
+        .withLightness(isDark ? 0.67 : 0.28)
         .toColor();
+    final whiteContrast = (1.05) / (primary.computeLuminance() + 0.05);
+    const darkFg = Color(0xFF0C0D10);
+    final darkFgLum = darkFg.computeLuminance();
+    final darkContrast = (primary.computeLuminance() + 0.05) / (darkFgLum + 0.05);
+    if (whiteContrast < 4.5 && darkContrast < 4.5) {
+      primary = HSLColor.fromColor(primary)
+          .withLightness(isDark ? 0.72 : 0.26)
+          .toColor();
+    }
     final onPrimary =
-        primary.computeLuminance() > 0.34 ? const Color(0xFF0C0D10) : Colors.white;
+        ((1.05) / (primary.computeLuminance() + 0.05)) >=
+                ((primary.computeLuminance() + 0.05) / (darkFgLum + 0.05))
+            ? Colors.white
+            : darkFg;
 
     final primaryContainer = isDark
         ? Color.alphaBlend(primary.withValues(alpha: 0.22), const Color(0xFF181920))
@@ -256,10 +273,10 @@ class OffbeatTheme {
     final tertiaryHsl = hsl.withHue((hsl.hue + 24) % 360);
     final tertiary = tertiaryHsl
         .withSaturation(tertiaryHsl.saturation.clamp(0.48, 0.72))
-        .withLightness(isDark ? 0.70 : 0.45)
+        .withLightness(isDark ? 0.70 : 0.32)
         .toColor();
     final onTertiary =
-        tertiary.computeLuminance() > 0.34 ? const Color(0xFF0C0D10) : Colors.white;
+        tertiary.computeLuminance() > 0.185 ? const Color(0xFF0C0D10) : Colors.white;
     final tertiaryContainer = isDark
         ? Color.alphaBlend(tertiary.withValues(alpha: 0.20), const Color(0xFF181920))
         : Color.alphaBlend(tertiary.withValues(alpha: 0.14), Colors.white);
@@ -295,7 +312,7 @@ class OffbeatTheme {
       onSurface: isDark ? const Color(0xFFF3F4F8) : const Color(0xFF121419),
       onSurfaceVariant:
           isDark ? const Color(0xFF9EA4B3) : const Color(0xFF5C6270),
-      outline: isDark ? const Color(0xFF565B6B) : const Color(0xFF8C93A3),
+      outline: isDark ? const Color(0xFF6A7082) : const Color(0xFF767D8E),
       outlineVariant:
           isDark ? const Color(0xFF2B2E38) : const Color(0xFFD5D9E2),
       inverseSurface:

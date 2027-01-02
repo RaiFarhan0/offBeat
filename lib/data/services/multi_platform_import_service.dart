@@ -21,18 +21,30 @@ class MultiPlatformImportService {
 
   /// Returns the detected source platform name (`Deezer`, `Apple Music`, `Tidal`, `Amazon Music`), or `null`.
   static String? detectSource(String input) {
-    final lower = input.toLowerCase().trim();
-    if (lower.contains('deezer.com') || lower.contains('deezer.page.link')) {
+    final trimmed = input.trim();
+    final lower = trimmed.toLowerCase();
+    final normalized =
+        (!lower.startsWith('http://') && !lower.startsWith('https://'))
+            ? 'https://$trimmed'
+            : trimmed;
+    final uri = Uri.tryParse(normalized);
+    final host = uri?.host.toLowerCase() ?? '';
+    bool hostMatches(String domain) => host == domain || host.endsWith('.$domain');
+
+    if (hostMatches('deezer.com') || hostMatches('deezer.page.link')) {
       return 'Deezer';
     }
-    if (lower.contains('music.apple.com') || lower.startsWith('pl.')) {
+    if (hostMatches('music.apple.com') ||
+        RegExp(r'^pl\.[A-Za-z0-9_-]{8,}$', caseSensitive: false).hasMatch(trimmed)) {
       return 'Apple Music';
     }
-    if (lower.contains('tidal.com')) {
+    if (hostMatches('tidal.com')) {
       return 'Tidal';
     }
-    if (lower.contains('music.amazon.') ||
-        RegExp(r'^B0[A-Z0-9]{8}$').hasMatch(input.trim())) {
+    if (RegExp(
+          r'^music\.amazon\.(com|in|co\.uk|de|fr|es|it|co\.jp|jp|ca|com\.au|com\.br|com\.mx|sg|ae|sa|se|nl|pl|com\.tr|com\.be|cn|eg)$',
+        ).hasMatch(host) ||
+        RegExp(r'^B0[A-Z0-9]{8}$', caseSensitive: false).hasMatch(trimmed)) {
       return 'Amazon Music';
     }
     return null;
@@ -61,9 +73,20 @@ class MultiPlatformImportService {
 
   Future<OffbeatPlaylist> _importDeezer(String input) async {
     var trimmed = input.trim();
-    if (trimmed.contains('deezer.page.link')) {
+    final lower = trimmed.toLowerCase();
+    if (lower.contains('deezer.page.link')) {
+      final candidateUri = Uri.tryParse(
+        (!lower.startsWith('http://') && !lower.startsWith('https://'))
+            ? 'https://$trimmed'
+            : trimmed,
+      );
+      if (candidateUri == null ||
+          candidateUri.scheme != 'https' ||
+          candidateUri.host.toLowerCase() != 'deezer.page.link') {
+        throw const FormatException('Invalid Deezer short link.');
+      }
       final res = await _client
-          .get(Uri.parse(trimmed), headers: const {'User-Agent': _ua})
+          .get(candidateUri, headers: const {'User-Agent': _ua})
           .timeout(const Duration(seconds: 12));
       trimmed = res.request?.url.toString() ?? trimmed;
     }
@@ -113,9 +136,17 @@ class MultiPlatformImportService {
         ? 'https://api.deezer.com/album/$id/tracks?limit=100'
         : 'https://api.deezer.com/playlist/$id/tracks?limit=100';
 
+    final seenNextUrls = <String>{};
     while (nextUrl.isNotEmpty && tracks.length < 500) {
+      final parsedNext = Uri.tryParse(nextUrl);
+      if (parsedNext == null ||
+          parsedNext.scheme != 'https' ||
+          parsedNext.host.toLowerCase() != 'api.deezer.com' ||
+          !seenNextUrls.add(nextUrl)) {
+        break;
+      }
       final tRes = await _client
-          .get(Uri.parse(nextUrl), headers: const {'User-Agent': _ua})
+          .get(parsedNext, headers: const {'User-Agent': _ua})
           .timeout(const Duration(seconds: 15));
       if (tRes.statusCode < 200 || tRes.statusCode >= 300) break;
       final tMap = jsonDecode(tRes.body) as Map<String, dynamic>;
@@ -179,7 +210,7 @@ class MultiPlatformImportService {
       caseSensitive: false,
     ).firstMatch(trimmed);
 
-    if (trimmed.startsWith('pl.')) {
+    if (RegExp(r'^pl\.[A-Za-z0-9_-]{8,}$', caseSensitive: false).hasMatch(trimmed)) {
       id = trimmed;
     } else if (plMatch != null) {
       storefront = plMatch.group(1)?.toLowerCase();
@@ -254,9 +285,15 @@ class MultiPlatformImportService {
         final full = next.startsWith('/')
             ? 'https://api.music.apple.com$next'
             : next;
+        final nextUri = Uri.tryParse(full);
+        if (nextUri == null ||
+            nextUri.scheme != 'https' ||
+            nextUri.host.toLowerCase() != 'api.music.apple.com') {
+          break;
+        }
         final nRes = await _client
             .get(
-              Uri.parse(full),
+              nextUri,
               headers: {
                 'Authorization': 'Bearer $token',
                 'Origin': 'https://music.apple.com',
@@ -265,16 +302,26 @@ class MultiPlatformImportService {
             )
             .timeout(const Duration(seconds: 15));
         if (nRes.statusCode < 200 || nRes.statusCode >= 300) break;
-        page = jsonDecode(nRes.body) as Map<String, dynamic>;
+        final decodedPage = jsonDecode(utf8.decode(nRes.bodyBytes));
+        if (decodedPage is! Map) break;
+        page = Map<String, dynamic>.from(decodedPage);
       }
     } else {
+      final seenAppleNext = <String>{};
       while (nextUrl != null && nextUrl.isNotEmpty && tracks.length < 500) {
         final full = nextUrl.startsWith('/')
             ? 'https://api.music.apple.com$nextUrl'
             : nextUrl;
+        final nextUri = Uri.tryParse(full);
+        if (nextUri == null ||
+            nextUri.scheme != 'https' ||
+            nextUri.host.toLowerCase() != 'api.music.apple.com' ||
+            !seenAppleNext.add(full)) {
+          break;
+        }
         final res = await _client
             .get(
-              Uri.parse(full),
+              nextUri,
               headers: {
                 'Authorization': 'Bearer $token',
                 'Origin': 'https://music.apple.com',
@@ -283,10 +330,15 @@ class MultiPlatformImportService {
             )
             .timeout(const Duration(seconds: 15));
         if (res.statusCode < 200 || res.statusCode >= 300) break;
-        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final decodedBody = jsonDecode(utf8.decode(res.bodyBytes));
+        if (decodedBody is! Map) break;
+        final body = Map<String, dynamic>.from(decodedBody);
         final items = (body['data'] as List<dynamic>?) ?? const [];
-        for (final item in items.whereType<Map<String, dynamic>>()) {
-          final parsed = _parseAppleTrack(item, defaultCover: coverUrl);
+        for (final item in items.whereType<Map>()) {
+          final parsed = _parseAppleTrack(
+            Map<String, dynamic>.from(item),
+            defaultCover: coverUrl,
+          );
           if (parsed != null) tracks.add(parsed);
         }
         nextUrl = body['next'] as String?;
@@ -419,12 +471,33 @@ class MultiPlatformImportService {
 
     return OffbeatPlaylist(
       id: 'td_${isAlbum ? 'al' : 'pl'}_$id',
-      name: (ogTitle != null && ogTitle.isNotEmpty) ? ogTitle : 'Tidal Import',
+      name: (ogTitle != null && ogTitle.isNotEmpty)
+          ? _unescapeHtml(ogTitle)
+          : 'Tidal Import',
       origin: PlaylistOrigin.custom,
-      artworkUrl: ogImage,
+      artworkUrl: ogImage != null ? _unescapeHtml(ogImage) : null,
       tracks: tracks,
       lastSyncedAt: DateTime.now(),
     );
+  }
+
+  static String _unescapeHtml(String input) {
+    return input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&#x27;', "'")
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>');
+  }
+
+  static String _stableId(String prefix, String raw) {
+    var hash = 2166136261;
+    for (final unit in utf8.encode(raw)) {
+      hash ^= unit;
+      hash = (hash * 16777619) & 0xFFFFFFFF;
+    }
+    return '${prefix}_${hash.toRadixString(16)}';
   }
 
   static List<Track> _extractTidalTracksFromHtml(
@@ -434,16 +507,18 @@ class MultiPlatformImportService {
     final tracks = <Track>[];
     final seen = <String>{};
 
-    // Match JSON track payloads inside Tidal embed script tags (`__NEXT_DATA__` or hydrated script JSON).
+    // Match JSON track payloads inside individual script tags without catastrophic backtracking.
     final nextMatch = RegExp(
-      r'<script[^>]*>(\{.*?"tracks".*?\})</script>',
-      dotAll: true,
+      r'<script[^>]*>([\s\S]*?)</script>',
+      caseSensitive: false,
     ).allMatches(html);
 
     for (final m in nextMatch) {
       try {
-        final raw = m.group(1);
-        if (raw == null) continue;
+        final raw = m.group(1)?.trim();
+        if (raw == null || !raw.startsWith('{') || !raw.contains('"tracks"')) {
+          continue;
+        }
         final decoded = jsonDecode(raw);
         _collectTrackObjectsRecursive(decoded, tracks, seen, defaultCover);
       } catch (_) {}
@@ -452,16 +527,18 @@ class MultiPlatformImportService {
     if (tracks.isEmpty) {
       // Fallback: extract schema/HTML rows if script JSON failed.
       final titleMatches = RegExp(
-        r'"title"\s*:\s*"([^"]{2,120})".{0,260}?"artist(?:s|Name)"\s*:\s*(?:"([^"]{2,80})"|\[\s*\{\s*"name"\s*:\s*"([^"]{2,80})")',
+        r'"title"\s*:\s*"([^"]{1,120})".{0,260}?"artist(?:s|Name)"\s*:\s*(?:"([^"]{1,80})"|\[\s*\{\s*"name"\s*:\s*"([^"]{1,80})")',
         dotAll: true,
       ).allMatches(html);
       for (final m in titleMatches) {
-        final t = (m.group(1) ?? '').trim();
-        final a = ((m.group(2) ?? m.group(3)) ?? 'Unknown Artist').trim();
+        final t = _unescapeHtml((m.group(1) ?? '').trim());
+        final a = _unescapeHtml(
+          ((m.group(2) ?? m.group(3)) ?? 'Unknown Artist').trim(),
+        );
         if (t.isNotEmpty && seen.add('$t|$a')) {
           tracks.add(
             Track(
-              id: 'td_${('$t|$a').hashCode.abs()}',
+              id: _stableId('td', '$t|$a'),
               title: t,
               artist: a,
               artworkUrl: defaultCover,
@@ -479,44 +556,57 @@ class MultiPlatformImportService {
     dynamic node,
     List<Track> out,
     Set<String> seen,
-    String? defaultCover,
-  ) {
-    if (out.length >= 200) return;
+    String? defaultCover, {
+    int depth = 0,
+  }) {
+    if (out.length >= 200 || depth > 20) return;
     if (node is List) {
       for (final item in node) {
-        _collectTrackObjectsRecursive(item, out, seen, defaultCover);
+        _collectTrackObjectsRecursive(
+          item,
+          out,
+          seen,
+          defaultCover,
+          depth: depth + 1,
+        );
       }
       return;
     }
-    if (node is! Map<String, dynamic>) return;
+    if (node is! Map) return;
 
-    final title = (node['title'] as String?)?.trim();
-    final dur = (node['duration'] as num?)?.toInt() ?? 0;
-    final artistObj = node['artist'] as Map<String, dynamic>?;
-    final artistsArr = node['artists'] as List<dynamic>?;
-    String? artistName = artistObj?['name'] as String?;
+    final title = (node['title'] is String)
+        ? _unescapeHtml((node['title'] as String).trim())
+        : null;
+    final dur = (node['duration'] is num) ? (node['duration'] as num).toInt() : 0;
+    final artistRaw = node['artist'];
+    final artistsRaw = node['artists'];
+    String? artistName =
+        (artistRaw is Map && artistRaw['name'] is String)
+            ? artistRaw['name'] as String
+            : null;
     if ((artistName == null || artistName.isEmpty) &&
-        artistsArr != null &&
-        artistsArr.isNotEmpty) {
-      artistName = artistsArr
-          .whereType<Map<String, dynamic>>()
-          .map((a) => a['name'] as String? ?? '')
+        artistsRaw is List &&
+        artistsRaw.isNotEmpty) {
+      artistName = artistsRaw
+          .whereType<Map>()
+          .map((a) => a['name'] is String ? a['name'] as String : '')
           .where((n) => n.trim().isNotEmpty)
           .join(', ');
     }
 
+    final rawId = node['id']?.toString().trim() ?? '';
     if (title != null &&
         title.isNotEmpty &&
         artistName != null &&
         artistName.trim().isNotEmpty &&
-        node.containsKey('id')) {
-      final tid = node['id'].toString();
-      if (seen.add(tid)) {
+        rawId.isNotEmpty &&
+        rawId != 'null') {
+      if (seen.add(rawId)) {
         out.add(
           Track(
-            id: 'td_$tid',
+            id: 'td_$rawId',
             title: title,
-            artist: artistName.trim(),
+            artist: _unescapeHtml(artistName.trim()),
             durationSeconds: dur,
             artworkUrl: defaultCover,
             sourceType: TrackSourceType.ytStream,
@@ -527,21 +617,31 @@ class MultiPlatformImportService {
 
     for (final v in node.values) {
       if (v is Map || v is List) {
-        _collectTrackObjectsRecursive(v, out, seen, defaultCover);
+        _collectTrackObjectsRecursive(
+          v,
+          out,
+          seen,
+          defaultCover,
+          depth: depth + 1,
+        );
       }
     }
   }
 
   Future<OffbeatPlaylist> _importAmazonMusic(String input) async {
     var trimmed = input.trim();
-    if (RegExp(r'^B0[A-Z0-9]{8}$').hasMatch(trimmed)) {
-      trimmed = 'https://music.amazon.com/albums/$trimmed';
+    if (RegExp(r'^B0[A-Z0-9]{8}$', caseSensitive: false).hasMatch(trimmed)) {
+      trimmed = 'https://music.amazon.com/albums/${trimmed.toUpperCase()}';
     } else if (trimmed.toLowerCase().startsWith('music.amazon.')) {
       trimmed = 'https://$trimmed';
     }
 
     final uri = Uri.tryParse(trimmed);
-    if (uri == null || !uri.host.toLowerCase().contains('music.amazon.')) {
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        !RegExp(
+          r'^music\.amazon\.(com|in|co\.uk|de|fr|es|it|co\.jp|jp|ca|com\.au|com\.br|com\.mx|sg|ae|sa|se|nl|pl|com\.tr|com\.be|cn|eg)$',
+        ).hasMatch(uri.host.toLowerCase())) {
       throw const FormatException('Invalid Amazon Music playlist or album URL.');
     }
 
@@ -552,55 +652,97 @@ class MultiPlatformImportService {
       throw StateError('Amazon Music page failed (HTTP ${res.statusCode}).');
     }
 
-    final match = RegExp(
-      r'<script type="application/ld\+json">(.*?)</script>',
-      dotAll: true,
-    ).firstMatch(res.body);
-    if (match == null) {
+    String extractArtistName(dynamic byArtist) {
+      if (byArtist is String) return byArtist.trim();
+      if (byArtist is Map && byArtist['name'] is String) {
+        return (byArtist['name'] as String).trim();
+      }
+      if (byArtist is List) {
+        return byArtist
+            .map(extractArtistName)
+            .where((s) => s.isNotEmpty)
+            .join(', ');
+      }
+      return '';
+    }
+
+    String? extractCover(dynamic img) {
+      if (img is String && img.isNotEmpty) return img;
+      if (img is Map && img['url'] is String) return img['url'] as String;
+      if (img is List && img.isNotEmpty) {
+        return extractCover(img.first);
+      }
+      return null;
+    }
+
+    final matches = RegExp(
+      r'<script[^>]*type=["\x27]application/ld\+json["\x27][^>]*>([\s\S]*?)</script>',
+      caseSensitive: false,
+    ).allMatches(utf8.decode(res.bodyBytes));
+
+    final candidates = <Map<String, dynamic>>[];
+    for (final m in matches) {
+      try {
+        final decoded = jsonDecode(m.group(1) ?? '');
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          if (map['@graph'] is List) {
+            for (final g in (map['@graph'] as List).whereType<Map>()) {
+              candidates.add(Map<String, dynamic>.from(g));
+            }
+          }
+          candidates.add(map);
+        } else if (decoded is List) {
+          for (final item in decoded.whereType<Map>()) {
+            candidates.add(Map<String, dynamic>.from(item));
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (candidates.isEmpty) {
       throw StateError(
         'Amazon Music tracks could not be extracted from this page.',
       );
     }
 
-    final root = jsonDecode(match.group(1)!) as Map<String, dynamic>;
-    final title = (root['name'] as String?)?.trim().isNotEmpty == true
-        ? (root['name'] as String).trim()
-        : 'Amazon Music Import';
+    String title = 'Amazon Music Import';
     String? cover;
-    final img = root['image'];
-    if (img is String) {
-      cover = img;
-    } else if (img is List && img.isNotEmpty) {
-      cover = img.first?.toString();
-    } else if (img is Map<String, dynamic>) {
-      cover = img['url'] as String?;
-    }
-
-    final albumArtist =
-        (root['byArtist'] as Map<String, dynamic>?)?['name'] as String? ?? '';
-    final list = (root['trackList'] as List<dynamic>?) ??
-        (root['tracks'] as List<dynamic>?) ??
-        (root['itemListElement'] as List<dynamic>?) ??
-        const [];
-
     final tracks = <Track>[];
-    for (final raw in list.whereType<Map<String, dynamic>>()) {
-      final tTitle = (raw['name'] as String? ?? '').trim();
-      if (tTitle.isEmpty) continue;
-      final tArtist =
-          ((raw['byArtist'] as Map<String, dynamic>?)?['name'] as String? ??
-                  (raw['artist'] as String?) ??
-                  albumArtist)
-              .trim();
-      tracks.add(
-        Track(
-          id: 'az_${('$tTitle|$tArtist').hashCode.abs()}',
-          title: tTitle,
-          artist: tArtist.isNotEmpty ? tArtist : 'Amazon Music',
-          artworkUrl: cover,
-          sourceType: TrackSourceType.ytStream,
-        ),
-      );
+
+    for (final root in candidates) {
+      if (root['name'] is String && (root['name'] as String).trim().isNotEmpty) {
+        if (title == 'Amazon Music Import') {
+          title = (root['name'] as String).trim();
+        }
+      }
+      cover ??= extractCover(root['image']);
+      final albumArtist = extractArtistName(root['byArtist']);
+      final rawList = (root['trackList'] is List ? root['trackList'] : null) ??
+          (root['tracks'] is List ? root['tracks'] : null) ??
+          (root['itemListElement'] is List ? root['itemListElement'] : null);
+      if (rawList is! List) continue;
+      for (final rawItem in rawList.whereType<Map>()) {
+        final raw = (rawItem['item'] is Map)
+            ? Map<String, dynamic>.from(rawItem['item'] as Map)
+            : Map<String, dynamic>.from(rawItem);
+        final tTitle = raw['name'] is String ? (raw['name'] as String).trim() : '';
+        if (tTitle.isEmpty) continue;
+        final tArtist = extractArtistName(raw['byArtist']).isNotEmpty
+            ? extractArtistName(raw['byArtist'])
+            : (raw['artist'] is String
+                ? (raw['artist'] as String).trim()
+                : albumArtist);
+        tracks.add(
+          Track(
+            id: _stableId('az', '$tTitle|$tArtist'),
+            title: tTitle,
+            artist: tArtist.isNotEmpty ? tArtist : 'Amazon Music',
+            artworkUrl: cover,
+            sourceType: TrackSourceType.ytStream,
+          ),
+        );
+      }
     }
 
     if (tracks.isEmpty) {
@@ -608,7 +750,7 @@ class MultiPlatformImportService {
     }
 
     return OffbeatPlaylist(
-      id: 'az_${uri.path.hashCode.abs()}',
+      id: _stableId('az', uri.path),
       name: title,
       origin: PlaylistOrigin.custom,
       artworkUrl: cover,

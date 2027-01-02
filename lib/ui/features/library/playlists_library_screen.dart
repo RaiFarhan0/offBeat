@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -32,6 +33,7 @@ class PlaylistsLibraryScreen extends StatefulWidget {
     required this.player,
     required this.onOpenNowPlaying,
     this.youtube,
+    this.metadata,
     this.isDesktopShell = false,
     this.selectedPlaylistId,
     this.onSelectPlaylist,
@@ -41,6 +43,7 @@ class PlaylistsLibraryScreen extends StatefulWidget {
   final AudioPlayerViewModel player;
   final VoidCallback onOpenNowPlaying;
   final YouTubeMusicService? youtube;
+  final MusicMetadataService? metadata;
   final bool isDesktopShell;
   final String? selectedPlaylistId;
   final ValueChanged<String?>? onSelectPlaylist;
@@ -228,33 +231,45 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                     padding: const EdgeInsets.all(14),
                     child: Row(
                       children: [
-                        Container(
-                          width: 54,
-                          height: 54,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(16),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Container(
+                            width: 54,
+                            height: 54,
                             color: p.primaryContainer,
-                            image: pl.artworkUrl != null
-                                ? DecorationImage(
-                                    image: NetworkImage(pl.artworkUrl!),
+                            alignment: Alignment.center,
+                            child: pl.artworkUrl != null && pl.artworkUrl!.isNotEmpty
+                                ? Image.network(
+                                    pl.artworkUrl!,
+                                    width: 54,
+                                    height: 54,
                                     fit: BoxFit.cover,
+                                    cacheWidth: 162,
+                                    cacheHeight: 162,
+                                    errorBuilder: (_, _, _) => Icon(
+                                      pl.id == '_sys_liked'
+                                          ? Icons.favorite_rounded
+                                          : (pl.id == '_sys_offline'
+                                              ? Icons.offline_pin_rounded
+                                              : (smartItem != null
+                                                  ? Icons.auto_awesome_rounded
+                                                  : Icons.queue_music_rounded)),
+                                      color: p.onPrimaryContainer,
+                                      size: 22,
+                                    ),
                                   )
-                                : null,
+                                : Icon(
+                                    pl.id == '_sys_liked'
+                                        ? Icons.favorite_rounded
+                                        : (pl.id == '_sys_offline'
+                                            ? Icons.offline_pin_rounded
+                                            : (smartItem != null
+                                                ? Icons.auto_awesome_rounded
+                                                : Icons.queue_music_rounded)),
+                                    color: p.onPrimaryContainer,
+                                    size: 22,
+                                  ),
                           ),
-                          alignment: Alignment.center,
-                          child: pl.artworkUrl == null
-                              ? Icon(
-                                  pl.id == '_sys_liked'
-                                      ? Icons.favorite_rounded
-                                      : (pl.id == '_sys_offline'
-                                          ? Icons.offline_pin_rounded
-                                          : (smartItem != null
-                                              ? Icons.auto_awesome_rounded
-                                              : Icons.queue_music_rounded)),
-                                  color: p.onPrimaryContainer,
-                                  size: 22,
-                                )
-                              : null,
                         ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -347,6 +362,7 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                               );
                             } else if (action == 'delete_smart') {
                               await widget.library.deleteSmartPlaylist(smartItem.id);
+                              if (!mounted) return;
                               if (_activeId == smartItem.id) _openPlaylist(null);
                             }
                           },
@@ -613,7 +629,7 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
           ],
         );
       },
-    );
+    ).whenComplete(ctrl.dispose);
   }
 
   Widget _buildLibraryTabBar(OffbeatPalette p) {
@@ -852,6 +868,12 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                             fit: BoxFit.cover,
                             cacheWidth: 144,
                             cacheHeight: 144,
+                            errorBuilder: (_, _, _) => Icon(
+                              item.kind == SpotifyHomeItemKind.artist
+                                  ? Icons.person_rounded
+                                  : Icons.album_rounded,
+                              color: p.ink,
+                            ),
                           )
                         : Icon(
                             item.kind == SpotifyHomeItemKind.artist
@@ -910,12 +932,13 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
   }
 
   Future<void> _openCardItem(SpotifyHomeCardItem item) async {
+    final svc = widget.metadata ?? MusicMetadataService();
     if (item.kind == SpotifyHomeItemKind.artist) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ArtistProfileScreen(
             artistName: item.title,
-            metadata: MusicMetadataService(),
+            metadata: svc,
             library: widget.library,
             player: widget.player,
           ),
@@ -925,18 +948,38 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
     }
 
     if (item.kind == SpotifyHomeItemKind.album) {
+      var spinnerOpen = true;
+      void closeSpinner() {
+        if (spinnerOpen && mounted) {
+          spinnerOpen = false;
+          Navigator.of(context, rootNavigator: true).pop();
+        }
+      }
+
       showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        builder: (_) => const PopScope(
+          canPop: false,
+          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
       );
       try {
-        final albumData = await widget.library.fetchSpotifyAlbumById(item.id);
+        final albumData = await widget.library.fetchSpotifyAlbumById(
+          item.id,
+          albumTitleHint: item.title,
+        );
+        closeSpinner();
         if (!mounted) return;
-        Navigator.of(context).pop();
         if (albumData == null || albumData.tracks.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not load album tracks.')),
+            SnackBar(
+              content: Text(
+                widget.library.offlineMode
+                    ? 'Album is not cached for offline viewing yet.'
+                    : 'Could not load album tracks.',
+              ),
+            ),
           );
           return;
         }
@@ -955,17 +998,21 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                 album: summary,
                 tracks: albumData.tracks,
               ),
-              metadata: MusicMetadataService(),
+              metadata: svc,
               library: widget.library,
               player: widget.player,
             ),
           ),
         );
       } catch (e) {
+        closeSpinner();
         if (!mounted) return;
-        Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to open album: $e')),
+          SnackBar(
+            content: Text(
+              'Failed to open album: ${YouTubeMusicService.formatUserFriendlyError(e)}',
+            ),
+          ),
         );
       }
     }
@@ -1235,7 +1282,19 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                                   ),
                                 );
                               case 'refresh':
-                                await widget.library.refreshPlaylist(playlist);
+                                final messenger = ScaffoldMessenger.of(context);
+                                try {
+                                  await widget.library.refreshPlaylist(playlist);
+                                } catch (e) {
+                                  if (!mounted) return;
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Refresh failed: ${YouTubeMusicService.formatUserFriendlyError(e)}',
+                                      ),
+                                    ),
+                                  );
+                                }
                               case 'share':
                                 showShareCardSheet(
                                   context,
@@ -1621,7 +1680,7 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
           },
         );
       },
-    );
+    ).whenComplete(ctrl.dispose);
   }
 
   void _openImportSpotifyLinkDialog(BuildContext context) {
@@ -1664,8 +1723,14 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                   if (picked == null || picked.files.isEmpty) return;
                   final f = picked.files.first;
                   final bytes = f.bytes;
-                  if (bytes == null) return;
-                  final content = String.fromCharCodes(bytes);
+                  if (bytes == null) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Could not read file bytes.')),
+                    );
+                    return;
+                  }
+                  final content = utf8.decode(bytes, allowMalformed: true);
                   if (ctx.mounted) Navigator.of(ctx).pop();
                   try {
                     final pl = await widget.library.importM3uPlaylist(
@@ -1717,7 +1782,7 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
           ],
         );
       },
-    );
+    ).whenComplete(ctrl.dispose);
   }
 
   void _openRenamePlaylistDialog(
@@ -1755,7 +1820,7 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
           ],
         );
       },
-    );
+    ).whenComplete(ctrl.dispose);
   }
 
   void _confirmDeletePlaylist(
@@ -1784,9 +1849,11 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
             FilledButton(
               style: FilledButton.styleFrom(
                 backgroundColor: const Color(0xFFB3261E),
+                foregroundColor: Colors.white,
               ),
               onPressed: () async {
                 await widget.library.deletePlaylist(playlist.id);
+                if (!mounted) return;
                 if (_activeId == playlist.id) _openPlaylist(null);
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
@@ -1844,7 +1911,12 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                   maxChildSize: 0.94,
                   builder: (_, scrollCtrl) {
                     return Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                      padding: EdgeInsets.fromLTRB(
+                        20,
+                        20,
+                        20,
+                        24 + MediaQuery.viewInsetsOf(ctx).bottom,
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -1879,15 +1951,39 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
                                     : () async {
                                         final text = queryCtrl.text.trim();
                                         if (text.isEmpty) return;
+                                        if (widget.library.offlineMode) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Offline Mode is on. Turn it off to search YT Music.',
+                                              ),
+                                            ),
+                                          );
+                                          return;
+                                        }
                                         setSheetState(() => searchingYt = true);
                                         try {
                                           final res = await yt.searchTracks(
                                             text,
                                             limit: 12,
                                           );
-                                          setSheetState(() => remoteResults = res);
-                                        } catch (_) {}
-                                        setSheetState(() => searchingYt = false);
+                                          if (ctx.mounted) {
+                                            setSheetState(() => remoteResults = res);
+                                          }
+                                        } catch (e) {
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  'Search failed: ${YouTubeMusicService.formatUserFriendlyError(e)}',
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        }
+                                        if (ctx.mounted) {
+                                          setSheetState(() => searchingYt = false);
+                                        }
                                       },
                                 child: searchingYt
                                     ? const SizedBox(
@@ -2015,6 +2111,6 @@ class _PlaylistsLibraryScreenState extends State<PlaylistsLibraryScreen> {
           },
         );
       },
-    );
+    ).whenComplete(queryCtrl.dispose);
   }
 }

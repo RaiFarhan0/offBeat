@@ -61,6 +61,9 @@ class OffbeatAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandle
       MediaControl.skipToNext,
       MediaControl.stop,
     ];
+    final maxQueueIdx = queue.value.isNotEmpty ? queue.value.length - 1 : 0;
+    final clampedQueueIndex =
+        hasQueue && queueIndex >= 0 ? queueIndex.clamp(0, maxQueueIdx) : null;
     playbackState.add(
       playbackState.value.copyWith(
         controls: controls,
@@ -84,7 +87,7 @@ class OffbeatAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandle
         updatePosition: position,
         bufferedPosition: bufferedPosition,
         speed: speed,
-        queueIndex: hasQueue && queueIndex >= 0 ? queueIndex : 0,
+        queueIndex: clampedQueueIndex,
       ),
     );
   }
@@ -98,7 +101,7 @@ class OffbeatAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandle
             : null);
     return MediaItem(
       id: track.id,
-      title: track.title,
+      title: track.displayTitle,
       artist: track.artist,
       album: track.album.isNotEmpty ? track.album : 'offBeat',
       duration: dur,

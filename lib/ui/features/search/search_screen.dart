@@ -31,6 +31,7 @@ class SearchScreen extends StatefulWidget {
     required this.player,
     required this.youtube,
     required this.onOpenNowPlaying,
+    this.metadata,
     this.isDesktopShell = false,
   });
 
@@ -38,6 +39,7 @@ class SearchScreen extends StatefulWidget {
   final AudioPlayerViewModel player;
   final YouTubeMusicService youtube;
   final VoidCallback onOpenNowPlaying;
+  final MusicMetadataService? metadata;
   final bool isDesktopShell;
 
   @override
@@ -50,6 +52,7 @@ class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   Timer? _debounceTimer;
   int _suggestionRequestId = 0;
+  int _submitRequestId = 0;
   List<String> _suggestions = const [];
   List<String> _recentSearches = const [];
   bool _showSuggestions = false;
@@ -139,6 +142,12 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _fetchSuggestions(String query) async {
+    if (widget.library.offlineMode) {
+      if (mounted) {
+        setState(() => _isLoadingSuggestions = false);
+      }
+      return;
+    }
     final reqId = ++_suggestionRequestId;
     try {
       final list = await widget.youtube.fetchSearchSuggestions(query, limit: 7);
@@ -181,37 +190,46 @@ class _SearchScreenState extends State<SearchScreen> {
       _successBanner = null;
     });
 
+    final submitId = ++_submitRequestId;
     try {
       if (SpotifyImportService.extractPlaylistId(input) != null ||
           YouTubeMusicService.extractPlaylistId(input) != null ||
           MultiPlatformImportService.canHandle(input)) {
         final imported = await widget.library.importExternalUrl(input);
+        if (!mounted || submitId != _submitRequestId) return;
         setState(() {
           _spotifyResults = null;
           _results = imported.tracks;
           _successBanner =
               'Imported "${imported.name}" (${imported.tracks.length} tracks)!';
         });
+      } else if (widget.library.offlineMode) {
+        setState(() {
+          _spotifyResults = null;
+          _results = const [];
+          _error = 'Offline Mode is on — go online to search.';
+        });
       } else if (_source == _SearchSource.spotify &&
-          widget.library.isSpotifyConnected &&
-          !widget.library.offlineMode) {
+          widget.library.isSpotifyConnected) {
         final res = await widget.library.searchSpotify(input);
-        if (!mounted) return;
+        if (!mounted || submitId != _submitRequestId) return;
         setState(() {
           _spotifyResults = res;
           _results = res?.tracks ?? const [];
         });
       } else {
         final tracks = await widget.youtube.searchTracks(input, limit: 15);
+        if (!mounted || submitId != _submitRequestId) return;
         setState(() {
           _spotifyResults = null;
           _results = tracks;
         });
       }
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (!mounted || submitId != _submitRequestId) return;
+      setState(() => _error = YouTubeMusicService.formatUserFriendlyError(e));
     } finally {
-      if (mounted) {
+      if (mounted && submitId == _submitRequestId) {
         setState(() => _isSearching = false);
       }
     }
@@ -327,6 +345,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         _controller.clear();
                         setState(() {
                           _results = const [];
+                          _spotifyResults = null;
                           _suggestions = const [];
                           _showSuggestions = false;
                           _isLoadingSuggestions = false;
@@ -684,7 +703,20 @@ class _SearchScreenState extends State<SearchScreen> {
                     height: 48,
                     color: p.secondary,
                     child: item.imageUrl != null && item.imageUrl!.isNotEmpty
-                        ? Image.network(item.imageUrl!, fit: BoxFit.cover)
+                        ? Image.network(
+                            item.imageUrl!,
+                            fit: BoxFit.cover,
+                            cacheWidth: 144,
+                            cacheHeight: 144,
+                            errorBuilder: (_, _, _) => Icon(
+                              item.kind == SpotifyHomeItemKind.artist
+                                  ? Icons.person_rounded
+                                  : (item.kind == SpotifyHomeItemKind.album
+                                      ? Icons.album_rounded
+                                      : Icons.queue_music_rounded),
+                              color: p.ink,
+                            ),
+                          )
                         : Icon(
                             item.kind == SpotifyHomeItemKind.artist
                                 ? Icons.person_rounded
@@ -759,17 +791,31 @@ class _SearchScreenState extends State<SearchScreen> {
       return;
     }
 
+    var spinnerOpen = true;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-    );
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      ),
+    ).whenComplete(() => spinnerOpen = false);
+
+    void closeSpinner() {
+      if (spinnerOpen && mounted) {
+        spinnerOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
 
     try {
       if (item.kind == SpotifyHomeItemKind.album) {
-        final data = await widget.library.fetchSpotifyAlbumById(item.id);
+        final data = await widget.library.fetchSpotifyAlbumById(
+          item.id,
+          albumTitleHint: item.title,
+        );
         if (!mounted) return;
-        Navigator.of(context).pop();
+        closeSpinner();
         if (data == null || data.tracks.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Could not load Spotify album tracks.')),
@@ -791,7 +837,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 album: summary,
                 tracks: data.tracks,
               ),
-              metadata: MusicMetadataService(),
+              metadata: widget.metadata ?? MusicMetadataService(),
               library: widget.library,
               player: widget.player,
             ),
@@ -800,7 +846,7 @@ class _SearchScreenState extends State<SearchScreen> {
       } else {
         final pl = await widget.library.fetchSpotifyPlaylistById(item.id);
         if (!mounted) return;
-        Navigator.of(context).pop();
+        closeSpinner();
         if (pl == null || pl.tracks.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Could not load Spotify playlist tracks.')),
@@ -811,9 +857,13 @@ class _SearchScreenState extends State<SearchScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      Navigator.of(context).pop();
+      closeSpinner();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to load: $e')),
+        SnackBar(
+          content: Text(
+            'Failed to load: ${YouTubeMusicService.formatUserFriendlyError(e)}',
+          ),
+        ),
       );
     }
   }

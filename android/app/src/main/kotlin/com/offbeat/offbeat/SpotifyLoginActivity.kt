@@ -15,9 +15,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -58,6 +60,28 @@ class SpotifyLoginActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
+            setOnApplyWindowInsetsListener { v, insets ->
+                @Suppress("DEPRECATION")
+                val top = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() or
+                            android.view.WindowInsets.Type.displayCutout(),
+                    ).top
+                } else {
+                    insets.systemWindowInsetTop
+                }
+                @Suppress("DEPRECATION")
+                val bottom = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() or
+                            android.view.WindowInsets.Type.ime(),
+                    ).bottom
+                } else {
+                    insets.systemWindowInsetBottom
+                }
+                v.setPadding(0, top, 0, bottom)
+                insets
+            }
         }
 
         val header = LinearLayout(this).apply {
@@ -162,12 +186,29 @@ class SpotifyLoginActivity : Activity() {
                     view: WebView?,
                     request: WebResourceRequest?,
                 ): Boolean {
-                    val target = request?.url?.toString() ?: return false
+                    val uri = request?.url ?: return false
+                    val target = uri.toString()
                     if (isTrustedInAppLoginUrl(target)) {
                         return false
                     }
-                    runCatching {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                    val scheme = uri.scheme?.lowercase()
+                    if (scheme == "https" || scheme == "http") {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }
+                    }
+                    return true
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    if (!completed) {
+                        completed = true
+                        pollHandler.removeCallbacks(cookiePollRunnable)
+                        setResult(RESULT_CANCELED)
+                        finish()
                     }
                     return true
                 }
@@ -213,10 +254,24 @@ class SpotifyLoginActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        pollHandler.removeCallbacks(cookiePollRunnable)
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!completed && !isFinishing) {
+            pollHandler.removeCallbacks(cookiePollRunnable)
+            pollHandler.postDelayed(cookiePollRunnable, 450L)
+        }
+    }
+
     override fun onDestroy() {
         pollHandler.removeCallbacks(cookiePollRunnable)
         webView?.apply {
             stopLoading()
+            (parent as? ViewGroup)?.removeView(this)
             removeAllViews()
             destroy()
         }
@@ -258,6 +313,7 @@ class SpotifyLoginActivity : Activity() {
                     }
             }
             cookies.flush()
+            runCatching { WebStorage.getInstance().deleteAllData() }
         }
 
         private fun extractCookieValue(cookieHeader: String, targetName: String): String? {

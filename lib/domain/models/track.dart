@@ -101,6 +101,9 @@ class Track {
   }
 
   String get sourceBadgeLabel {
+    if (sourceType == TrackSourceType.offline) {
+      return isOfflineReady ? 'Offline ✓' : 'YT ${bitrateKbps}k';
+    }
     return switch (sourceType) {
       TrackSourceType.offline => 'Offline ✓',
       TrackSourceType.local => 'Local $codecLabel',
@@ -146,13 +149,14 @@ class Track {
     final pTokens = _splitArtistTokens(prefix);
     final aTokens = _splitArtistTokens(artist);
     if (pTokens.isEmpty || aTokens.isEmpty) return false;
+    if (aTokens.length == 1) return pTokens.first == aTokens.first;
     return pTokens.every(aTokens.contains);
   }
 
   static String _normalizeArtistText(String input) {
     return input
         .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
@@ -166,12 +170,17 @@ class Track {
   }
 
   String get initials {
-    final parts = title.trim().split(RegExp(r'\s+'));
-    if (parts.isEmpty || parts.first.isEmpty) return 'OB';
-    if (parts.length == 1) {
-      return parts.first.substring(0, parts.first.length >= 2 ? 2 : 1).toUpperCase();
+    final parts = title.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return 'OB';
+    String firstChar(String s) {
+      final it = s.runes.iterator;
+      return it.moveNext() ? String.fromCharCode(it.current) : '';
     }
-    return (parts[0][0] + parts[1][0]).toUpperCase();
+    if (parts.length == 1) {
+      final runes = parts.first.runes.take(2).toList();
+      return String.fromCharCodes(runes).toUpperCase();
+    }
+    return (firstChar(parts[0]) + firstChar(parts[1])).toUpperCase();
   }
 
   Track copyWith({
@@ -181,8 +190,11 @@ class Track {
     String? album,
     int? durationSeconds,
     String? artworkUrl,
+    bool clearArtworkUrl = false,
     String? youtubeVideoId,
+    bool clearYoutubeVideoId = false,
     String? spotifyTrackId,
+    bool clearSpotifyTrackId = false,
     String? localPath,
     TrackSourceType? sourceType,
     String? codecLabel,
@@ -190,8 +202,11 @@ class Track {
     int? fileSizeBytes,
     bool? isLiked,
     String? cachedLyricsLrc,
+    bool clearCachedLyricsLrc = false,
     String? spotifyItemUid,
+    bool clearSpotifyItemUid = false,
     String? addedAtIso,
+    bool clearAddedAtIso = false,
     bool clearLocalPath = false,
   }) {
     return Track(
@@ -200,18 +215,22 @@ class Track {
       artist: artist ?? this.artist,
       album: album ?? this.album,
       durationSeconds: durationSeconds ?? this.durationSeconds,
-      artworkUrl: artworkUrl ?? this.artworkUrl,
-      youtubeVideoId: youtubeVideoId ?? this.youtubeVideoId,
-      spotifyTrackId: spotifyTrackId ?? this.spotifyTrackId,
+      artworkUrl: clearArtworkUrl ? null : (artworkUrl ?? this.artworkUrl),
+      youtubeVideoId:
+          clearYoutubeVideoId ? null : (youtubeVideoId ?? this.youtubeVideoId),
+      spotifyTrackId:
+          clearSpotifyTrackId ? null : (spotifyTrackId ?? this.spotifyTrackId),
       localPath: clearLocalPath ? null : (localPath ?? this.localPath),
       sourceType: sourceType ?? this.sourceType,
       codecLabel: codecLabel ?? this.codecLabel,
       bitrateKbps: bitrateKbps ?? this.bitrateKbps,
       fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
       isLiked: isLiked ?? this.isLiked,
-      cachedLyricsLrc: cachedLyricsLrc ?? this.cachedLyricsLrc,
-      spotifyItemUid: spotifyItemUid ?? this.spotifyItemUid,
-      addedAtIso: addedAtIso ?? this.addedAtIso,
+      cachedLyricsLrc:
+          clearCachedLyricsLrc ? null : (cachedLyricsLrc ?? this.cachedLyricsLrc),
+      spotifyItemUid:
+          clearSpotifyItemUid ? null : (spotifyItemUid ?? this.spotifyItemUid),
+      addedAtIso: clearAddedAtIso ? null : (addedAtIso ?? this.addedAtIso),
     );
   }
 
@@ -238,29 +257,33 @@ class Track {
   }
 
   factory Track.fromJson(Map<String, dynamic> json) {
-    final sourceStr = json['sourceType'] as String? ?? TrackSourceType.ytStream.name;
+    final sourceStr = json['sourceType'] is String
+        ? json['sourceType'] as String
+        : TrackSourceType.ytStream.name;
     final parsedSource = TrackSourceType.values.firstWhere(
       (e) => e.name == sourceStr,
       orElse: () => TrackSourceType.ytStream,
     );
+    String? strOrNull(Object? v) => v is String ? v : null;
+    int intOrDefault(Object? v, int fallback) => v is num ? v.toInt() : fallback;
     return Track(
-      id: json['id'] as String? ?? '',
-      title: json['title'] as String? ?? 'Unknown Track',
-      artist: json['artist'] as String? ?? 'Unknown Artist',
-      album: json['album'] as String? ?? '',
-      durationSeconds: (json['durationSeconds'] as num?)?.toInt() ?? 0,
-      artworkUrl: json['artworkUrl'] as String?,
-      youtubeVideoId: json['youtubeVideoId'] as String?,
-      spotifyTrackId: json['spotifyTrackId'] as String?,
-      localPath: json['localPath'] as String?,
+      id: strOrNull(json['id']) ?? '',
+      title: strOrNull(json['title']) ?? 'Unknown Track',
+      artist: strOrNull(json['artist']) ?? 'Unknown Artist',
+      album: strOrNull(json['album']) ?? '',
+      durationSeconds: intOrDefault(json['durationSeconds'], 0).clamp(0, 86400 * 7),
+      artworkUrl: strOrNull(json['artworkUrl']),
+      youtubeVideoId: strOrNull(json['youtubeVideoId']),
+      spotifyTrackId: strOrNull(json['spotifyTrackId']),
+      localPath: strOrNull(json['localPath']),
       sourceType: parsedSource,
-      codecLabel: json['codecLabel'] as String? ?? 'OPUS',
-      bitrateKbps: (json['bitrateKbps'] as num?)?.toInt() ?? 128,
-      fileSizeBytes: (json['fileSizeBytes'] as num?)?.toInt() ?? 0,
-      isLiked: json['isLiked'] as bool? ?? false,
-      cachedLyricsLrc: json['cachedLyricsLrc'] as String?,
-      spotifyItemUid: json['spotifyItemUid'] as String?,
-      addedAtIso: json['addedAtIso'] as String?,
+      codecLabel: strOrNull(json['codecLabel']) ?? 'OPUS',
+      bitrateKbps: intOrDefault(json['bitrateKbps'], 128).clamp(0, 10000),
+      fileSizeBytes: intOrDefault(json['fileSizeBytes'], 0).clamp(0, 1 << 40),
+      isLiked: json['isLiked'] == true,
+      cachedLyricsLrc: strOrNull(json['cachedLyricsLrc']),
+      spotifyItemUid: strOrNull(json['spotifyItemUid']),
+      addedAtIso: strOrNull(json['addedAtIso']),
     );
   }
 }

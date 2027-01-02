@@ -18,6 +18,9 @@ class DiscordRpcService {
   String _token = '';
   bool _ready = false;
   bool _connecting = false;
+  int _connectEpoch = 0;
+  int _reconnectAttempts = 0;
+  bool _awaitingHeartbeatAck = false;
   int? _seq;
   String? _lastError;
   DateTime? _lastSentAt;
@@ -77,33 +80,57 @@ class DiscordRpcService {
   }
 
   Future<void> _connect() async {
-    if (_connecting || !_enabled || _token.isEmpty) return;
+    if (_connecting || _ready || !_enabled || _token.isEmpty) return;
+    _reconnectTimer?.cancel();
     _connecting = true;
+    final epoch = ++_connectEpoch;
     _lastError = null;
     try {
       final ws = await WebSocket.connect(_gatewayUrl)
           .timeout(const Duration(seconds: 12));
-      if (!_enabled) {
-        await ws.close();
+      if (!_enabled || epoch != _connectEpoch) {
+        try {
+          await ws.close();
+        } catch (_) {}
         return;
       }
+      _heartbeatTimer?.cancel();
+      _subscription?.cancel();
+      try {
+        _socket?.close();
+      } catch (_) {}
       _socket = ws;
       _ready = false;
+      _awaitingHeartbeatAck = false;
       _subscription = ws.listen(
         _handleMessage,
         onError: (Object err) {
+          if (epoch != _connectEpoch) return;
           _lastError = err.toString();
           _handleDisconnect(scheduleRetry: true);
         },
         onDone: () {
+          if (epoch != _connectEpoch) return;
+          final code = ws.closeCode;
+          // Stop reconnecting forever on fatal auth / disallowed intent codes.
+          const fatalCodes = {4004, 4010, 4011, 4012, 4013, 4014};
+          if (code != null && fatalCodes.contains(code)) {
+            _lastError = 'Discord closed connection (code $code). Check your token.';
+            _handleDisconnect(scheduleRetry: false);
+            return;
+          }
           _handleDisconnect(scheduleRetry: true);
         },
       );
     } catch (e) {
-      _lastError = e.toString();
-      _handleDisconnect(scheduleRetry: true);
+      if (epoch == _connectEpoch) {
+        _lastError = e.toString();
+        _handleDisconnect(scheduleRetry: true);
+      }
     } finally {
-      _connecting = false;
+      if (epoch == _connectEpoch) {
+        _connecting = false;
+      }
     }
   }
 
@@ -125,11 +152,14 @@ class DiscordRpcService {
               : 41250;
           _startHeartbeat(intervalMs);
           _sendIdentify();
+        case 11: // HEARTBEAT ACK
+          _awaitingHeartbeatAck = false;
         case 1: // HEARTBEAT REQUEST
           _sendHeartbeat();
         case 0: // DISPATCH
           if (t == 'READY' || t == 'RESUMED') {
             _ready = true;
+            _reconnectAttempts = 0;
             _lastError = null;
             _sendLatestPresence();
           }
@@ -144,9 +174,17 @@ class DiscordRpcService {
 
   void _startHeartbeat(int intervalMs) {
     _heartbeatTimer?.cancel();
+    _awaitingHeartbeatAck = false;
     _heartbeatTimer = Timer.periodic(
       Duration(milliseconds: intervalMs.clamp(5000, 120000)),
-      (_) => _sendHeartbeat(),
+      (_) {
+        if (_awaitingHeartbeatAck) {
+          _handleDisconnect(scheduleRetry: true);
+          return;
+        }
+        _awaitingHeartbeatAck = true;
+        _sendHeartbeat();
+      },
     );
   }
 
@@ -189,6 +227,7 @@ class DiscordRpcService {
       return;
     }
 
+    String clamp128(String s) => s.length > 128 ? s.substring(0, 128) : s;
     final startMs = nowMs - _latestPosition.inMilliseconds;
     final endMs = _latestDuration > _latestPosition
         ? nowMs + (_latestDuration - _latestPosition).inMilliseconds
@@ -202,17 +241,16 @@ class DiscordRpcService {
           {
             'name': 'offBeat Music',
             'type': 2, // Listening
-            'details': track.title,
-            'state': track.artist,
+            'details': clamp128(track.displayTitle),
+            'state': clamp128(track.artist),
             if (track.album.isNotEmpty)
-              'assets': {'large_text': track.album},
+              'assets': {'large_text': clamp128(track.album)},
             'timestamps': {
               'start': startMs,
               'end': ?endMs,
             },
           },
         ],
-        'status': 'online',
         'afk': false,
       },
     });
@@ -223,27 +261,41 @@ class DiscordRpcService {
     if (ws == null) return;
     try {
       ws.add(jsonEncode(payload));
-    } catch (_) {}
+    } catch (_) {
+      _handleDisconnect(scheduleRetry: true);
+    }
   }
 
   void _handleDisconnect({required bool scheduleRetry}) {
     _ready = false;
+    _awaitingHeartbeatAck = false;
+    _presenceDebounce?.cancel();
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
-    _subscription?.cancel();
+    final sub = _subscription;
     _subscription = null;
-    try {
-      _socket?.close();
-    } catch (_) {}
+    unawaited(sub?.cancel());
+    final ws = _socket;
     _socket = null;
+    if (ws != null) {
+      try {
+        unawaited(ws.close().catchError((_) {}));
+      } catch (_) {}
+    }
 
-    if (scheduleRetry && _enabled && _token.isNotEmpty) {
+    if (scheduleRetry && _enabled && _token.isNotEmpty && _reconnectAttempts < 6) {
+      final delaySec = (8 * (1 << _reconnectAttempts)).clamp(8, 120);
+      _reconnectAttempts++;
       _reconnectTimer?.cancel();
-      _reconnectTimer = Timer(const Duration(seconds: 8), _connect);
+      _reconnectTimer = Timer(Duration(seconds: delaySec), _connect);
     }
   }
 
   void _disconnect() {
+    _connectEpoch++;
+    _connecting = false;
+    _seq = null;
+    _reconnectAttempts = 0;
     _presenceDebounce?.cancel();
     _reconnectTimer?.cancel();
     _handleDisconnect(scheduleRetry: false);

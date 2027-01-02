@@ -87,30 +87,35 @@ class OffbeatPlaylist {
   }
 
   factory OffbeatPlaylist.fromJson(Map<String, dynamic> json) {
-    final originStr = json['origin'] as String? ?? PlaylistOrigin.custom.name;
+    final originStr = json['origin'] is String
+        ? json['origin'] as String
+        : PlaylistOrigin.custom.name;
     final parsedOrigin = PlaylistOrigin.values.firstWhere(
       (e) => e.name == originStr,
       orElse: () => PlaylistOrigin.custom,
     );
-    final rawTracks = json['tracks'] as List<dynamic>? ?? const [];
+    final rawTracks = json['tracks'] is List ? (json['tracks'] as List) : const [];
+    final rawLastSynced = json['lastSyncedAt'];
     return OffbeatPlaylist(
-      id: json['id'] as String? ?? '',
-      name: json['name'] as String? ?? 'Untitled Playlist',
+      id: json['id'] is String ? json['id'] as String : '',
+      name: json['name'] is String ? json['name'] as String : 'Untitled Playlist',
       origin: parsedOrigin,
-      spotifyPlaylistId: json['spotifyPlaylistId'] as String?,
-      spotifyUrl: json['spotifyUrl'] as String?,
-      artworkUrl: json['artworkUrl'] as String?,
-      tracks: rawTracks
-          .whereType<Map<String, dynamic>>()
-          .map(Track.fromJson)
-          .toList(),
-      lastSyncedAt: json['lastSyncedAt'] != null
-          ? DateTime.tryParse(json['lastSyncedAt'] as String)
+      spotifyPlaylistId: json['spotifyPlaylistId'] is String
+          ? json['spotifyPlaylistId'] as String
           : null,
-      pinOffline: json['pinOffline'] as bool? ?? false,
-      folderUri: json['folderUri'] as String?,
-      folderName: json['folderName'] as String?,
-      canEditItems: json['canEditItems'] as bool? ?? false,
+      spotifyUrl: json['spotifyUrl'] is String ? json['spotifyUrl'] as String : null,
+      artworkUrl: json['artworkUrl'] is String ? json['artworkUrl'] as String : null,
+      tracks: rawTracks
+          .whereType<Map>()
+          .map((m) => Track.fromJson(Map<String, dynamic>.from(m)))
+          .toList(),
+      lastSyncedAt: rawLastSynced is String
+          ? DateTime.tryParse(rawLastSynced)
+          : null,
+      pinOffline: json['pinOffline'] == true,
+      folderUri: json['folderUri'] is String ? json['folderUri'] as String : null,
+      folderName: json['folderName'] is String ? json['folderName'] as String : null,
+      canEditItems: json['canEditItems'] == true,
     );
   }
 }

@@ -176,40 +176,52 @@ void _openQuickCreatePlaylist(
 }) {
   final p = context.palette;
   final ctrl = TextEditingController();
+  var saving = false;
   showDialog<void>(
     context: context,
     builder: (ctx) {
-      return AlertDialog(
-        backgroundColor: p.card,
-        title: Text(
-          'New Playlist',
-          style: TextStyle(color: p.ink, fontWeight: FontWeight.w800),
-        ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Late Night Vibes',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final name = ctrl.text.trim();
-              if (name.isEmpty) return;
-              final pl = await library.createCustomPlaylist(name);
-              await library.addTrackToPlaylist(pl.id, track);
-              if (ctx.mounted) Navigator.of(ctx).pop();
-            },
-            child: const Text('Create & Add'),
-          ),
-        ],
+      return StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            backgroundColor: p.card,
+            title: Text(
+              'New Playlist',
+              style: TextStyle(color: p.ink, fontWeight: FontWeight.w800),
+            ),
+            content: TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'Late Night Vibes',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: saving
+                    ? null
+                    : () async {
+                        final name = ctrl.text.trim();
+                        if (name.isEmpty) return;
+                        setDialogState(() => saving = true);
+                        try {
+                          final pl = await library.createCustomPlaylist(name);
+                          await library.addTrackToPlaylist(pl.id, track);
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                        } finally {
+                          if (ctx.mounted) setDialogState(() => saving = false);
+                        }
+                      },
+                child: const Text('Create & Add'),
+              ),
+            ],
+          );
+        },
       );
     },
-  );
+  ).whenComplete(ctrl.dispose);
 }

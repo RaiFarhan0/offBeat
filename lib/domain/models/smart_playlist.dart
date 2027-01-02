@@ -47,12 +47,14 @@ class SmartPlaylistRules {
       parts.add('Not played ${notPlayedInDays}d+');
     }
     if (maxDurationSeconds != null && maxDurationSeconds! > 0) {
-      final mins = (maxDurationSeconds! / 60).round();
-      parts.add('< ${mins}m');
+      parts.add(maxDurationSeconds! < 60
+          ? '< ${maxDurationSeconds}s'
+          : '< ${(maxDurationSeconds! / 60).round()}m');
     }
     if (minDurationSeconds != null && minDurationSeconds! > 0) {
-      final mins = (minDurationSeconds! / 60).round();
-      parts.add('> ${mins}m');
+      parts.add(minDurationSeconds! < 60
+          ? '> ${minDurationSeconds}s'
+          : '> ${(minDurationSeconds! / 60).round()}m');
     }
     if (minPlayCount != null && minPlayCount! > 0) {
       parts.add('≥ $minPlayCount plays');
@@ -125,22 +127,30 @@ class SmartPlaylistRules {
   }
 
   factory SmartPlaylistRules.fromJson(Map<String, dynamic> json) {
-    final sortName = json['sort'] as String?;
+    final sortName = json['sort'] is String ? json['sort'] as String : null;
     final parsedSort = SmartPlaylistSort.values.firstWhere(
       (s) => s.name == sortName,
       orElse: () => SmartPlaylistSort.leastRecentlyPlayed,
     );
+    int? posInt(Object? v) {
+      if (v is num) {
+        final n = v.toInt();
+        return n >= 0 ? n : null;
+      }
+      return null;
+    }
     return SmartPlaylistRules(
-      likedOnly: json['likedOnly'] as bool? ?? false,
-      offlineOnly: json['offlineOnly'] as bool? ?? false,
-      notPlayedInDays: (json['notPlayedInDays'] as num?)?.toInt(),
-      maxDurationSeconds: (json['maxDurationSeconds'] as num?)?.toInt(),
-      minDurationSeconds: (json['minDurationSeconds'] as num?)?.toInt(),
-      minPlayCount: (json['minPlayCount'] as num?)?.toInt(),
-      maxPlayCount: (json['maxPlayCount'] as num?)?.toInt(),
-      keyword: json['keyword'] as String?,
-      artistContains: json['artistContains'] as String?,
-      limit: ((json['limit'] as num?)?.toInt() ?? 50).clamp(5, 300),
+      likedOnly: json['likedOnly'] == true,
+      offlineOnly: json['offlineOnly'] == true,
+      notPlayedInDays: posInt(json['notPlayedInDays']),
+      maxDurationSeconds: posInt(json['maxDurationSeconds']),
+      minDurationSeconds: posInt(json['minDurationSeconds']),
+      minPlayCount: posInt(json['minPlayCount']),
+      maxPlayCount: posInt(json['maxPlayCount']),
+      keyword: json['keyword'] is String ? json['keyword'] as String : null,
+      artistContains:
+          json['artistContains'] is String ? json['artistContains'] as String : null,
+      limit: (posInt(json['limit']) ?? 50).clamp(5, 300),
       sort: parsedSort,
     );
   }
@@ -150,43 +160,78 @@ class SmartPlaylistRules {
     String rawPrompt,
   ) {
     final lower = rawPrompt.toLowerCase();
-    final liked = RegExp(r'\b(liked|favorite|favourite|pasand|heart|love)\b')
-        .hasMatch(lower);
-    final offline =
+    final hasLikedWord =
+        RegExp(r'\b(liked|favorite|favourite|pasand|heart|love)\b')
+            .hasMatch(lower);
+    final negatedLiked = RegExp(
+      r'\b(?:not|non|un|never)\s+(?:liked|favorite|favourite|loved)\b|\b(?:pasand|like)\s+(?:nahi|nhi)\b',
+    ).hasMatch(lower);
+    final liked = hasLikedWord && !negatedLiked;
+
+    final hasOfflineWord =
         RegExp(r'\b(offline|download|downloaded|saved)\b').hasMatch(lower);
+    final negatedOffline = RegExp(
+      r'\b(?:not|non|un)\s+(?:offline|download|downloaded|saved)\b|\b(?:offline|download)\s+(?:nahi|nhi)\b',
+    ).hasMatch(lower);
+    final offline = hasOfflineWord && !negatedOffline;
 
     int? notPlayedDays;
-    final daysMatch = RegExp(r'(\d+)\s*(?:din|days?|d)\b').firstMatch(lower);
+    final daysMatch = RegExp(r'\b(\d+)\s*(?:din|days?|d)\b').firstMatch(lower);
     if (daysMatch != null &&
-        RegExp(r'(nahi|nhi|not|unplayed|ago|se|skip|since|missed)')
+        RegExp(r'\b(nahi|nhi|not|unplayed|ago|se|skip|since|missed)\b')
             .hasMatch(lower)) {
       notPlayedDays = int.tryParse(daysMatch.group(1)!);
     }
 
     int? maxDur;
     int? minDur;
-    final minMatch = RegExp(r'(\d+)\s*(?:minute|minutes|min|m)\b').firstMatch(lower);
-    if (minMatch != null) {
-      final secs = (int.tryParse(minMatch.group(1)!) ?? 0) * 60;
-      if (secs > 0) {
-        if (RegExp(r'(zyada|more|over|above|long|>|at least)').hasMatch(lower)) {
-          minDur = secs;
-        } else {
-          maxDur = secs;
+    final underMatch = RegExp(
+      r'\b(?:under|below|less than|shorter than|max|<)\s*(\d+)\s*(?:minute|minutes|min|m)\b',
+    ).firstMatch(lower);
+    final overMatch = RegExp(
+      r'\b(?:over|above|more than|longer than|at least|min|>)\s*(\d+)\s*(?:minute|minutes|min|m)\b',
+    ).firstMatch(lower);
+    if (underMatch != null) {
+      final secs = (int.tryParse(underMatch.group(1)!) ?? 0) * 60;
+      if (secs > 0) maxDur = secs;
+    }
+    if (overMatch != null) {
+      final secs = (int.tryParse(overMatch.group(1)!) ?? 0) * 60;
+      if (secs > 0) minDur = secs;
+    }
+    if (maxDur == null && minDur == null) {
+      final minMatch =
+          RegExp(r'\b(\d+)\s*(?:minute|minutes|min|m)\b').firstMatch(lower);
+      if (minMatch != null) {
+        final secs = (int.tryParse(minMatch.group(1)!) ?? 0) * 60;
+        if (secs > 0) {
+          if (RegExp(r'\b(zyada|more than|over|above|longer|at least)\b')
+              .hasMatch(lower)) {
+            minDur = secs;
+          } else {
+            maxDur = secs;
+          }
         }
       }
     }
 
     int? maxPlays;
     int? minPlays;
-    if (RegExp(r'\b(never played|unplayed|0 play|nahi suna|nhi suna)\b')
-            .hasMatch(lower) &&
-        notPlayedDays == null) {
+    final neverPlayed = RegExp(
+      r'\b(never played|unplayed|0 plays?|nahi suna|nhi suna)\b',
+    ).hasMatch(lower);
+    if (neverPlayed && notPlayedDays == null) {
       maxPlays = 0;
-    }
-    if (RegExp(r'\b(most played|top|repeat|bar bar|zyada suna)\b')
-        .hasMatch(lower)) {
+    } else if (RegExp(r'\b(most played|repeat|bar bar|zyada suna)\b')
+            .hasMatch(lower) ||
+        (RegExp(r'\btop\b').hasMatch(lower) && !neverPlayed)) {
       minPlays = 2;
+    }
+    final morePlaysMatch = RegExp(
+      r'\b(?:more than|over|at least|>=?)\s*(\d+)\s*plays?\b',
+    ).firstMatch(lower);
+    if (morePlaysMatch != null && !neverPlayed) {
+      minPlays = int.tryParse(morePlaysMatch.group(1)!);
     }
 
     final sort = minPlays != null
@@ -211,6 +256,8 @@ class SmartPlaylistRules {
     if (liked) nameParts.add('Liked');
     if (offline) nameParts.add('Offline');
     if (notPlayedDays != null) nameParts.add('Forgotten ${notPlayedDays}d');
+    if (maxPlays == 0) nameParts.add('Unplayed');
+    if (minPlays != null && minPlays > 0) nameParts.add('≥$minPlays Plays');
     if (maxDur != null) nameParts.add('Under ${maxDur ~/ 60}m');
     if (minDur != null) nameParts.add('Over ${minDur ~/ 60}m');
 

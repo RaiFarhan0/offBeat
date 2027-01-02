@@ -35,7 +35,7 @@ class DownloadTaskItem {
       trackId: trackId,
       title: title,
       artist: artist,
-      progress: progress ?? this.progress,
+      progress: (progress ?? this.progress).clamp(0.0, 1.0),
       status: status ?? this.status,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
@@ -67,7 +67,8 @@ class SyncDeviceState {
   bool get hasHandoff =>
       handoffTrackId != null &&
       handoffTrackId!.isNotEmpty &&
-      handoffTrackTitle != null;
+      handoffTrackTitle != null &&
+      handoffTrackTitle!.trim().isNotEmpty;
 
   String get formattedHandoffTime {
     final m = handoffPositionSeconds ~/ 60;
@@ -112,21 +113,32 @@ class SyncDeviceState {
   }
 
   factory SyncDeviceState.fromJson(Map<String, dynamic> json) {
+    final rawDevices = json['connectedDevices'];
+    final devices = rawDevices is List
+        ? rawDevices
+            .whereType<String>()
+            .where((e) => e.trim().isNotEmpty)
+            .toList()
+        : const <String>['This Device'];
+    final rawLast = json['lastSyncedAt'];
     return SyncDeviceState(
-      accountEmail: json['accountEmail'] as String?,
-      isConnected: json['isConnected'] as bool? ?? false,
-      lastSyncedAt: json['lastSyncedAt'] != null
-          ? DateTime.tryParse(json['lastSyncedAt'] as String)
+      accountEmail:
+          json['accountEmail'] is String ? json['accountEmail'] as String : null,
+      isConnected: json['isConnected'] == true,
+      lastSyncedAt: rawLast is String ? DateTime.tryParse(rawLast) : null,
+      connectedDevices: devices.isEmpty ? const ['This Device'] : devices,
+      handoffTrackId: json['handoffTrackId'] is String
+          ? json['handoffTrackId'] as String
           : null,
-      connectedDevices: (json['connectedDevices'] as List<dynamic>?)
-              ?.map((e) => e.toString())
-              .toList() ??
-          const ['This Device'],
-      handoffTrackId: json['handoffTrackId'] as String?,
-      handoffTrackTitle: json['handoffTrackTitle'] as String?,
-      handoffPositionSeconds:
-          (json['handoffPositionSeconds'] as num?)?.toInt() ?? 0,
-      handoffDeviceName: json['handoffDeviceName'] as String?,
+      handoffTrackTitle: json['handoffTrackTitle'] is String
+          ? json['handoffTrackTitle'] as String
+          : null,
+      handoffPositionSeconds: json['handoffPositionSeconds'] is num
+          ? (json['handoffPositionSeconds'] as num).toInt().clamp(0, 86400)
+          : 0,
+      handoffDeviceName: json['handoffDeviceName'] is String
+          ? json['handoffDeviceName'] as String
+          : null,
     );
   }
 }

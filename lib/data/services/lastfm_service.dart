@@ -35,10 +35,18 @@ class LastFmService {
         )
         .timeout(const Duration(seconds: 12));
 
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    if (res.statusCode != 200 || data.containsKey('error')) {
+    final raw = utf8.decode(res.bodyBytes);
+    Map<String, dynamic>? data;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        data = Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    if (res.statusCode != 200 || data == null || data.containsKey('error')) {
       throw StateError(
-        data['message'] as String? ?? 'Last.fm authentication failed.',
+        (data?['message'] as String?) ??
+            'Last.fm authentication failed (HTTP ${res.statusCode}).',
       );
     }
     final session = data['session'] as Map<String, dynamic>?;
@@ -60,7 +68,7 @@ class LastFmService {
     final params = <String, String>{
       'method': 'track.updateNowPlaying',
       'artist': track.artist.split(',').first.trim(),
-      'track': track.title,
+      'track': track.displayTitle,
       if (track.album.isNotEmpty) 'album': track.album,
       if (track.durationSeconds > 0) 'duration': track.durationSeconds.toString(),
       'api_key': apiKey,
@@ -89,7 +97,7 @@ class LastFmService {
     final params = <String, String>{
       'method': 'track.scrobble',
       'artist[0]': track.artist.split(',').first.trim(),
-      'track[0]': track.title,
+      'track[0]': track.displayTitle,
       'timestamp[0]': ts,
       if (track.album.isNotEmpty) 'album[0]': track.album,
       if (track.durationSeconds > 0)

@@ -22,37 +22,52 @@ class ShareCardHelper {
       final renderObj = boundaryKey.currentContext?.findRenderObject();
       if (!kIsWeb && renderObj is RenderRepaintBoundary) {
         final img = await renderObj.toImage(pixelRatio: 2.8);
-        final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
-        if (byteData != null) {
-          final bytes = byteData.buffer.asUint8List();
-          if (defaultTargetPlatform == TargetPlatform.android) {
-            final dir = await getTemporaryDirectory();
-            final file = File('${dir.path}/$fileName');
-            await file.writeAsBytes(bytes);
-            await _channel.invokeMethod('shareImage', {
-              'path': file.path,
-              'text': fallbackText,
-            });
-            return;
-          }
-          if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
-            final savedPath = await FilePicker.platform.saveFile(
-              dialogTitle: 'Save offBeat Share Card',
-              fileName: fileName,
-              type: FileType.custom,
-              allowedExtensions: const ['png'],
-              bytes: bytes,
+        try {
+          final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
+          if (byteData != null) {
+            final bytes = byteData.buffer.asUint8List(
+              byteData.offsetInBytes,
+              byteData.lengthInBytes,
             );
-            if (savedPath != null && savedPath.isNotEmpty) {
-              await File(savedPath).writeAsBytes(bytes);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Saved share card to $savedPath')),
-                );
+            final safeName = fileName
+                .replaceAll(RegExp(r'[\x00-\x1f\x7f\\/:*?"<>|]+'), '_')
+                .trim();
+            final finalName =
+                safeName.isEmpty || safeName == '.' || safeName == '..'
+                    ? 'offbeat_share_card.png'
+                    : safeName;
+            if (defaultTargetPlatform == TargetPlatform.android) {
+              final dir = await getTemporaryDirectory();
+              final file = File('${dir.path}/$finalName');
+              await file.writeAsBytes(bytes);
+              await _channel.invokeMethod('shareImage', {
+                'path': file.path,
+                'text': fallbackText,
+              });
+              return;
+            }
+            if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+              final savedPath = await FilePicker.platform.saveFile(
+                dialogTitle: 'Save offBeat Share Card',
+                fileName: finalName,
+                type: FileType.custom,
+                allowedExtensions: const ['png'],
+                bytes: bytes,
+              );
+              if (savedPath != null && savedPath.isNotEmpty) {
+                await File(savedPath).writeAsBytes(bytes);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Saved share card to $savedPath')),
+                  );
+                }
               }
+              // Do not overwrite clipboard when the user cancels the Save dialog.
               return;
             }
           }
+        } finally {
+          img.dispose();
         }
       }
     } catch (_) {}

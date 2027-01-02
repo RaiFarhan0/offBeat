@@ -73,23 +73,39 @@ class MusicMetadataService {
 
   Future<ArtistProfileData> fetchArtistProfile(String artistName) async {
     final query = artistName.split(',').first.trim();
-    final searchRes = await _client
-        .get(Uri.parse('$_deezerBase/search/artist?q=${Uri.encodeQueryComponent(query)}&limit=1'))
-        .timeout(const Duration(seconds: 10));
+    if (query.isEmpty) {
+      return ArtistProfileData(
+        artist: const ArtistSummary(id: '', name: 'Artist'),
+        bio: 'Explore top songs, albums, and related artists on offBeat.',
+        topTracks: const [],
+        albums: const [],
+        similarArtists: const [],
+      );
+    }
 
     ArtistSummary artist = ArtistSummary(id: '', name: query);
-    if (searchRes.statusCode == 200) {
-      final list = (jsonDecode(searchRes.body)['data'] as List?) ?? const [];
-      if (list.isNotEmpty && list.first is Map<String, dynamic>) {
-        final a = list.first as Map<String, dynamic>;
-        artist = ArtistSummary(
-          id: a['id'].toString(),
-          name: a['name'] as String? ?? query,
-          imageUrl: (a['picture_xl'] ?? a['picture_big'] ?? a['picture_medium']) as String?,
-          fansCount: (a['nb_fan'] as num?)?.toInt() ?? 0,
-        );
+    try {
+      final searchRes = await _client
+          .get(Uri.parse('$_deezerBase/search/artist?q=${Uri.encodeQueryComponent(query)}&limit=1'))
+          .timeout(const Duration(seconds: 10));
+
+      if (searchRes.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(searchRes.bodyBytes));
+        final list = (decoded is Map ? decoded['data'] : null);
+        if (list is List && list.isNotEmpty && list.first is Map) {
+          final a = Map<String, dynamic>.from(list.first as Map);
+          final rawId = a['id']?.toString() ?? '';
+          if (rawId.isNotEmpty && rawId != 'null') {
+            artist = ArtistSummary(
+              id: rawId,
+              name: a['name'] is String ? a['name'] as String : query,
+              imageUrl: (a['picture_xl'] ?? a['picture_big'] ?? a['picture_medium']) as String?,
+              fansCount: (a['nb_fan'] as num?)?.toInt() ?? 0,
+            );
+          }
+        }
       }
-    }
+    } catch (_) {}
 
     if (artist.id.isEmpty) {
       final bio = await _fetchWikiBio(query);
@@ -119,69 +135,92 @@ class MusicMetadataService {
   }
 
   Future<AlbumDetailData> fetchAlbumDetail(AlbumSummary summary) async {
-    if (summary.id.isEmpty) {
+    if (summary.id.isEmpty || summary.id == 'null') {
       return AlbumDetailData(album: summary, tracks: const []);
     }
-    final res = await _client
-        .get(Uri.parse('$_deezerBase/album/${summary.id}'))
-        .timeout(const Duration(seconds: 10));
-    if (res.statusCode != 200) {
-      return AlbumDetailData(album: summary, tracks: const []);
-    }
+    try {
+      final res = await _client
+          .get(Uri.parse('$_deezerBase/album/${Uri.encodeComponent(summary.id)}'))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) {
+        return AlbumDetailData(album: summary, tracks: const []);
+      }
 
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final cover = (data['cover_xl'] ?? data['cover_big'] ?? summary.coverUrl) as String?;
-    final releaseDate = data['release_date'] as String? ?? summary.releaseYear;
-    final year = releaseDate.length >= 4 ? releaseDate.substring(0, 4) : releaseDate;
-    final artistName =
-        (data['artist'] as Map<String, dynamic>?)?['name'] as String? ??
-            summary.artistName;
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is! Map) {
+        return AlbumDetailData(album: summary, tracks: const []);
+      }
+      final data = Map<String, dynamic>.from(decoded);
+      if (data.containsKey('error')) {
+        return AlbumDetailData(album: summary, tracks: const []);
+      }
+      final cover = (data['cover_xl'] ?? data['cover_big'] ?? summary.coverUrl) as String?;
+      final releaseDate = data['release_date'] as String? ?? summary.releaseYear;
+      final year = releaseDate.length >= 4 ? releaseDate.substring(0, 4) : releaseDate;
+      final artistName =
+          (data['artist'] is Map ? (data['artist'] as Map)['name'] : null) as String? ??
+              summary.artistName;
 
-    final rawTracks = ((data['tracks'] as Map<String, dynamic>?)?['data'] as List?) ?? const [];
-    final tracks = rawTracks.whereType<Map<String, dynamic>>().map((t) {
-      final artistObj = t['artist'] as Map<String, dynamic>?;
-      return Track(
-        id: 'dz_${t['id']}',
-        title: t['title'] as String? ?? 'Unknown Track',
-        artist: artistObj?['name'] as String? ?? artistName,
-        album: data['title'] as String? ?? summary.title,
-        durationSeconds: (t['duration'] as num?)?.toInt() ?? 0,
-        artworkUrl: cover,
-        sourceType: TrackSourceType.ytStream,
-        codecLabel: 'AAC',
+      final tracksNode = data['tracks'];
+      final rawTracks = (tracksNode is Map && tracksNode['data'] is List)
+          ? (tracksNode['data'] as List)
+          : const [];
+      final tracks = rawTracks.whereType<Map>().map((raw) {
+        final t = Map<String, dynamic>.from(raw);
+        final artistObj = t['artist'] is Map ? t['artist'] as Map : null;
+        return Track(
+          id: 'dz_${t['id']}',
+          title: t['title'] is String ? t['title'] as String : 'Unknown Track',
+          artist: artistObj?['name'] is String
+              ? artistObj!['name'] as String
+              : artistName,
+          album: data['title'] is String ? data['title'] as String : summary.title,
+          durationSeconds: (t['duration'] as num?)?.toInt() ?? 0,
+          artworkUrl: cover,
+          sourceType: TrackSourceType.ytStream,
+          codecLabel: 'AAC',
+        );
+      }).toList();
+
+      return AlbumDetailData(
+        album: AlbumSummary(
+          id: summary.id,
+          title: data['title'] is String ? data['title'] as String : summary.title,
+          artistName: artistName,
+          coverUrl: cover,
+          releaseYear: year,
+          recordType: summary.recordType,
+        ),
+        tracks: tracks,
       );
-    }).toList();
-
-    return AlbumDetailData(
-      album: AlbumSummary(
-        id: summary.id,
-        title: data['title'] as String? ?? summary.title,
-        artistName: artistName,
-        coverUrl: cover,
-        releaseYear: year,
-        recordType: summary.recordType,
-      ),
-      tracks: tracks,
-    );
+    } catch (_) {
+      return AlbumDetailData(album: summary, tracks: const []);
+    }
   }
 
   Future<List<AlbumSummary>> searchAlbums(String query, {int limit = 8}) async {
+    if (query.trim().isEmpty) return const [];
     try {
       final res = await _client
           .get(Uri.parse('$_deezerBase/search/album?q=${Uri.encodeQueryComponent(query)}&limit=$limit'))
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return const [];
-      final list = (jsonDecode(res.body)['data'] as List?) ?? const [];
-      return list.whereType<Map<String, dynamic>>().map((a) {
-        final artistObj = a['artist'] as Map<String, dynamic>?;
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      final list = (decoded is Map ? decoded['data'] : null);
+      if (list is! List) return const [];
+      return list.whereType<Map>().map((raw) {
+        final a = Map<String, dynamic>.from(raw);
+        final rawId = a['id']?.toString() ?? '';
+        if (rawId.isEmpty || rawId == 'null') return null;
+        final artistObj = a['artist'] is Map ? a['artist'] as Map : null;
         return AlbumSummary(
-          id: a['id'].toString(),
-          title: a['title'] as String? ?? 'Album',
-          artistName: artistObj?['name'] as String? ?? '',
+          id: rawId,
+          title: a['title'] is String ? a['title'] as String : 'Album',
+          artistName: artistObj?['name'] is String ? artistObj!['name'] as String : '',
           coverUrl: (a['cover_big'] ?? a['cover_medium']) as String?,
-          recordType: (a['record_type'] as String? ?? 'album').toUpperCase(),
+          recordType: ((a['record_type'] as String?) ?? 'album').toUpperCase(),
         );
-      }).toList();
+      }).whereType<AlbumSummary>().toList();
     } catch (_) {
       return const [];
     }
@@ -199,17 +238,21 @@ class MusicMetadataService {
   Future<List<Track>> _fetchArtistTopTracks(String artistId, String artistName) async {
     try {
       final res = await _client
-          .get(Uri.parse('$_deezerBase/artist/$artistId/top?limit=15'))
+          .get(Uri.parse('$_deezerBase/artist/${Uri.encodeComponent(artistId)}/top?limit=15'))
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return const [];
-      final list = (jsonDecode(res.body)['data'] as List?) ?? const [];
-      return list.whereType<Map<String, dynamic>>().map((t) {
-        final albumObj = t['album'] as Map<String, dynamic>?;
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      final list = (decoded is Map ? decoded['data'] : null);
+      if (list is! List) return const [];
+      return list.whereType<Map>().map((raw) {
+        final t = Map<String, dynamic>.from(raw);
+        final albumObj = t['album'] is Map ? t['album'] as Map : null;
+        final artistObj = t['artist'] is Map ? t['artist'] as Map : null;
         return Track(
           id: 'dz_${t['id']}',
-          title: t['title'] as String? ?? 'Track',
-          artist: (t['artist'] as Map<String, dynamic>?)?['name'] as String? ?? artistName,
-          album: albumObj?['title'] as String? ?? '',
+          title: t['title'] is String ? t['title'] as String : 'Track',
+          artist: artistObj?['name'] is String ? artistObj!['name'] as String : artistName,
+          album: albumObj?['title'] is String ? albumObj!['title'] as String : '',
           durationSeconds: (t['duration'] as num?)?.toInt() ?? 0,
           artworkUrl: (albumObj?['cover_big'] ?? albumObj?['cover_medium']) as String?,
           sourceType: TrackSourceType.ytStream,
@@ -224,22 +267,27 @@ class MusicMetadataService {
   Future<List<AlbumSummary>> _fetchArtistAlbums(String artistId, String artistName) async {
     try {
       final res = await _client
-          .get(Uri.parse('$_deezerBase/artist/$artistId/albums?limit=20'))
+          .get(Uri.parse('$_deezerBase/artist/${Uri.encodeComponent(artistId)}/albums?limit=20'))
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return const [];
-      final list = (jsonDecode(res.body)['data'] as List?) ?? const [];
-      return list.whereType<Map<String, dynamic>>().map((a) {
-        final date = a['release_date'] as String? ?? '';
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      final list = (decoded is Map ? decoded['data'] : null);
+      if (list is! List) return const [];
+      return list.whereType<Map>().map((raw) {
+        final a = Map<String, dynamic>.from(raw);
+        final rawId = a['id']?.toString() ?? '';
+        if (rawId.isEmpty || rawId == 'null') return null;
+        final date = a['release_date'] is String ? a['release_date'] as String : '';
         final year = date.length >= 4 ? date.substring(0, 4) : '';
         return AlbumSummary(
-          id: a['id'].toString(),
-          title: a['title'] as String? ?? 'Album',
+          id: rawId,
+          title: a['title'] is String ? a['title'] as String : 'Album',
           artistName: artistName,
           coverUrl: (a['cover_big'] ?? a['cover_medium']) as String?,
           releaseYear: year,
-          recordType: (a['record_type'] as String? ?? 'album').toUpperCase(),
+          recordType: ((a['record_type'] as String?) ?? 'album').toUpperCase(),
         );
-      }).toList();
+      }).whereType<AlbumSummary>().toList();
     } catch (_) {
       return const [];
     }
@@ -248,18 +296,23 @@ class MusicMetadataService {
   Future<List<ArtistSummary>> _fetchSimilarArtists(String artistId) async {
     try {
       final res = await _client
-          .get(Uri.parse('$_deezerBase/artist/$artistId/related?limit=10'))
+          .get(Uri.parse('$_deezerBase/artist/${Uri.encodeComponent(artistId)}/related?limit=10'))
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return const [];
-      final list = (jsonDecode(res.body)['data'] as List?) ?? const [];
-      return list.whereType<Map<String, dynamic>>().map((a) {
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      final list = (decoded is Map ? decoded['data'] : null);
+      if (list is! List) return const [];
+      return list.whereType<Map>().map((raw) {
+        final a = Map<String, dynamic>.from(raw);
+        final rawId = a['id']?.toString() ?? '';
+        if (rawId.isEmpty || rawId == 'null') return null;
         return ArtistSummary(
-          id: a['id'].toString(),
-          name: a['name'] as String? ?? 'Artist',
+          id: rawId,
+          name: a['name'] is String ? a['name'] as String : 'Artist',
           imageUrl: (a['picture_big'] ?? a['picture_medium']) as String?,
           fansCount: (a['nb_fan'] as num?)?.toInt() ?? 0,
         );
-      }).toList();
+      }).whereType<ArtistSummary>().toList();
     } catch (_) {
       return const [];
     }
@@ -275,10 +328,12 @@ class MusicMetadataService {
           )
           .timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        final extract = data['extract'] as String?;
-        if (extract != null && extract.trim().isNotEmpty) {
-          return extract.trim();
+        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+        if (decoded is Map && decoded['type'] != 'disambiguation') {
+          final extract = decoded['extract'] as String?;
+          if (extract != null && extract.trim().isNotEmpty) {
+            return extract.trim();
+          }
         }
       }
     } catch (_) {}

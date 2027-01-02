@@ -40,6 +40,13 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
   }
 
   Future<void> _load() async {
+    if (widget.library.offlineMode) {
+      setState(() {
+        _error = 'Offline Mode is on — showing locally saved tracks only.';
+        _loading = false;
+      });
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -51,10 +58,10 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
         _profile = data;
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = 'Could not load artist profile online.';
         _loading = false;
       });
     }
@@ -62,6 +69,7 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
 
   List<Track> _fallbackLocalTracks() {
     final lower = widget.artistName.split(',').first.trim().toLowerCase();
+    if (lower.isEmpty) return const [];
     return widget.library.allTracks
         .where((t) => t.artist.toLowerCase().contains(lower))
         .toList();
@@ -100,6 +108,7 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                     child: Row(
                       children: [
                         IconButton.filledTonal(
+                          tooltip: 'Back',
                           onPressed: () => Navigator.of(context).pop(),
                           style: IconButton.styleFrom(
                             backgroundColor: p.secondary,
@@ -121,6 +130,7 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                         ),
                         if (_error != null)
                           IconButton(
+                            tooltip: 'Retry',
                             icon: Icon(Icons.refresh_rounded, color: p.ink),
                             onPressed: _load,
                           ),
@@ -128,6 +138,26 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                     ),
                   ),
                 ),
+                if (_error != null)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.secondary,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          _error!,
+                          style: TextStyle(color: p.mutedInk, fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ),
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
                   sliver: SliverToBoxAdapter(
@@ -359,6 +389,9 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                                   ),
                                 ),
                                 IconButton(
+                                  tooltip: track.isOfflineReady
+                                      ? 'Saved offline'
+                                      : 'Save offline',
                                   icon: Icon(
                                     track.isOfflineReady
                                         ? Icons.offline_pin_rounded
@@ -368,8 +401,10 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                                         ? p.accent
                                         : p.mutedInk,
                                   ),
-                                  onPressed: () =>
-                                      widget.library.downloadTrack(track),
+                                  onPressed: track.isOfflineReady
+                                      ? null
+                                      : () =>
+                                          widget.library.downloadTrack(track),
                                 ),
                               ],
                             ),

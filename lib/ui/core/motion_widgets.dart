@@ -607,8 +607,11 @@ class _CollapsingTitleDelegate extends SliverPersistentHeaderDelegate {
   bool shouldRebuild(covariant _CollapsingTitleDelegate oldDelegate) {
     return oldDelegate.title != title ||
         oldDelegate.subtitle != subtitle ||
+        oldDelegate.trailing != trailing ||
         oldDelegate.backgroundColor != backgroundColor ||
         oldDelegate.inkColor != inkColor ||
+        oldDelegate.mutedColor != mutedColor ||
+        oldDelegate.borderColor != borderColor ||
         oldDelegate.horizontalPadding != horizontalPadding;
   }
 }

@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../data/services/spotify_import_service.dart';
 import '../../../data/services/spotify_loopback_server.dart';
+import '../../../data/services/youtube_music_service.dart';
 import '../../../domain/models/sync_state.dart';
 import '../../../domain/models/track.dart';
 import '../../core/motion_widgets.dart';
@@ -147,12 +148,27 @@ class SettingsScreen extends StatelessWidget {
                   Expanded(
                     child: FilledButton.tonal(
                       onPressed: () async {
-                        final json = await library.exportBackupJson();
-                        await Clipboard.setData(ClipboardData(text: json));
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Library JSON backup copied to clipboard.')),
-                        );
+                        try {
+                          final json = await library.exportBackupJson();
+                          await Clipboard.setData(ClipboardData(text: json));
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Library JSON backup copied to clipboard.',
+                              ),
+                            ),
+                          );
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Export failed: ${YouTubeMusicService.formatUserFriendlyError(e)}',
+                              ),
+                            ),
+                          );
+                        }
                       },
                       style: FilledButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
@@ -380,6 +396,19 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(height: 10),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
+                value: library.offlineMode,
+                onChanged: library.setOfflineMode,
+                title: Text(
+                  'Offline Mode',
+                  style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  'Use downloaded songs, local files, and cached albums only',
+                  style: TextStyle(color: p.mutedInk, fontSize: 11),
+                ),
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
                 value: library.wifiOnly,
                 onChanged: library.setWifiOnly,
                 title: Text(
@@ -561,8 +590,8 @@ class SettingsScreen extends StatelessWidget {
                                       task.errorMessage!,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Color(0xFFD9534F),
+                                      style: TextStyle(
+                                        color: Theme.of(context).colorScheme.error,
                                         fontSize: 10.5,
                                       ),
                                     ),
@@ -774,31 +803,35 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
-                child: SegmentedButton<ThemeMode>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.system,
-                      label: Text('System', style: TextStyle(fontSize: 12)),
-                      icon: Icon(Icons.brightness_auto_rounded, size: 16),
-                    ),
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.light,
-                      label: Text('Light', style: TextStyle(fontSize: 12)),
-                      icon: Icon(Icons.light_mode_rounded, size: 16),
-                    ),
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.dark,
-                      label: Text('Dark', style: TextStyle(fontSize: 12)),
-                      icon: Icon(Icons.dark_mode_rounded, size: 16),
-                    ),
-                  ],
-                  selected: {library.themeMode},
-                  onSelectionChanged: (selection) async {
-                    if (selection.isEmpty) return;
-                    await library.setThemeMode(selection.first);
-                    player.syncThemeToWidget();
-                  },
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: SegmentedButton<ThemeMode>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment<ThemeMode>(
+                        value: ThemeMode.system,
+                        label: Text('System', style: TextStyle(fontSize: 12)),
+                        icon: Icon(Icons.brightness_auto_rounded, size: 16),
+                      ),
+                      ButtonSegment<ThemeMode>(
+                        value: ThemeMode.light,
+                        label: Text('Light', style: TextStyle(fontSize: 12)),
+                        icon: Icon(Icons.light_mode_rounded, size: 16),
+                      ),
+                      ButtonSegment<ThemeMode>(
+                        value: ThemeMode.dark,
+                        label: Text('Dark', style: TextStyle(fontSize: 12)),
+                        icon: Icon(Icons.dark_mode_rounded, size: 16),
+                      ),
+                    ],
+                    selected: {library.themeMode},
+                    onSelectionChanged: (selection) async {
+                      if (selection.isEmpty) return;
+                      await library.setThemeMode(selection.first);
+                      player.syncThemeToWidget();
+                    },
+                  ),
                 ),
               ),
             ],
@@ -998,7 +1031,7 @@ class SettingsScreen extends StatelessWidget {
           ],
         );
       },
-    );
+    ).whenComplete(tokenCtrl.dispose);
   }
 
   void _openLastFmDialog(BuildContext context) {
@@ -1086,7 +1119,12 @@ class SettingsScreen extends StatelessWidget {
           ],
         );
       },
-    );
+    ).whenComplete(() {
+      keyCtrl.dispose();
+      secretCtrl.dispose();
+      userCtrl.dispose();
+      passCtrl.dispose();
+    });
   }
 
   void _openRestoreBackupDialog(BuildContext context) {
@@ -1117,7 +1155,7 @@ class SettingsScreen extends StatelessWidget {
                   if (picked == null || picked.files.isEmpty) return;
                   final bytes = picked.files.first.bytes;
                   if (bytes == null) return;
-                  jsonCtrl.text = utf8.decode(bytes);
+                  jsonCtrl.text = utf8.decode(bytes, allowMalformed: true);
                 },
                 icon: const Icon(Icons.upload_file_rounded, size: 18),
                 label: const Text('Pick .JSON File'),
@@ -1166,7 +1204,7 @@ class SettingsScreen extends StatelessWidget {
           ],
         );
       },
-    );
+    ).whenComplete(jsonCtrl.dispose);
   }
 
   Future<void> _handleNativeSpotifyConnect(BuildContext context) async {
@@ -1264,7 +1302,7 @@ class SettingsScreen extends StatelessWidget {
           ],
         );
       },
-    );
+    ).whenComplete(cookieCtrl.dispose);
   }
 
   void _openSpotifyOAuthDialog(BuildContext context) {
@@ -1385,10 +1423,19 @@ class SettingsScreen extends StatelessWidget {
                           activeVerifier = req.codeVerifier;
 
                           if (!desktopLoopback || loopbackServer == null) {
-                            await launchUrl(
-                              req.authorizeUri,
-                              mode: LaunchMode.externalApplication,
-                            );
+                            try {
+                              await launchUrl(
+                                req.authorizeUri,
+                                mode: LaunchMode.externalApplication,
+                              );
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setDialogState(() {
+                                  oauthStatus =
+                                      'Could not open browser: ${YouTubeMusicService.formatUserFriendlyError(e)}';
+                                });
+                              }
+                            }
                             return;
                           }
 
@@ -1481,14 +1528,28 @@ class SettingsScreen extends StatelessWidget {
                           final redirectUri = desktopLoopback
                               ? SpotifyLoopbackServer.desktopRedirectUri
                               : SpotifyImportService.defaultRedirectUri;
-                          final token = await spotify.exchangeCodeForToken(
-                            clientId: id,
-                            code: code,
-                            codeVerifier: activeVerifier!,
-                            redirectUri: redirectUri,
-                          );
-                          await library.importSpotifyAccountWithToken(token);
-                          if (ctx.mounted) Navigator.of(ctx).pop();
+                          setDialogState(() {
+                            waitingBrowser = true;
+                            oauthStatus = 'Exchanging code & syncing playlists...';
+                          });
+                          try {
+                            final token = await spotify.exchangeCodeForToken(
+                              clientId: id,
+                              code: code,
+                              codeVerifier: activeVerifier!,
+                              redirectUri: redirectUri,
+                            );
+                            await library.importSpotifyAccountWithToken(token);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              setDialogState(() {
+                                waitingBrowser = false;
+                                oauthStatus =
+                                    YouTubeMusicService.formatUserFriendlyError(e);
+                              });
+                            }
+                          }
                         },
                   child: const Text('Connect & Sync'),
                 ),
@@ -1497,7 +1558,12 @@ class SettingsScreen extends StatelessWidget {
           },
         );
       },
-    ).whenComplete(() => loopbackServer?.dispose());
+    ).whenComplete(() {
+      loopbackServer?.dispose();
+      spDcCtrl.dispose();
+      clientIdCtrl.dispose();
+      codeCtrl.dispose();
+    });
   }
 
   void _openCloudSyncDialog(BuildContext context) {
@@ -1506,101 +1572,158 @@ class SettingsScreen extends StatelessWidget {
     final keyCtrl = TextEditingController(text: library.supabaseAnonKey);
     final emailCtrl = TextEditingController(text: library.syncState.accountEmail ?? '');
     final passCtrl = TextEditingController();
+    var busy = false;
+    String? inlineError;
 
     showDialog<void>(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: p.canvas,
-          title: Text(
-            'offBeat Cloud Sync (Supabase Free)',
-            style: TextStyle(color: p.ink, fontWeight: FontWeight.w800),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: urlCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Supabase Project URL',
-                    border: OutlineInputBorder(),
-                  ),
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: p.canvas,
+              title: Text(
+                'offBeat Cloud Sync (Supabase Free)',
+                style: TextStyle(color: p.ink, fontWeight: FontWeight.w800),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: urlCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Supabase Project URL',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: keyCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Supabase Publishable / Anon Key',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: emailCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Account Email',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: passCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Password',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    if (inlineError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        inlineError!,
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: keyCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Supabase Publishable / Anon Key',
-                    border: OutlineInputBorder(),
-                  ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancel'),
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: emailCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Account Email',
-                    border: OutlineInputBorder(),
+                if (library.syncState.isConnected)
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setDialogState(() {
+                              busy = true;
+                              inlineError = null;
+                            });
+                            try {
+                              await library.syncWithCloud(
+                                currentTrack: player.currentTrack,
+                                currentPositionSeconds: player.position.inSeconds,
+                                localPlaybackAt: player.lastLocalPlaybackAt,
+                              );
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setDialogState(() {
+                                  busy = false;
+                                  inlineError =
+                                      YouTubeMusicService.formatUserFriendlyError(e);
+                                });
+                              }
+                            }
+                          },
+                    child: const Text('Sync Now'),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: passCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Password',
-                    border: OutlineInputBorder(),
-                  ),
+                FilledButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            busy = true;
+                            inlineError = null;
+                          });
+                          try {
+                            await library.configureCloudSync(
+                              supabaseUrl: urlCtrl.text,
+                              anonKey: keyCtrl.text,
+                            );
+                            if (emailCtrl.text.trim().isNotEmpty &&
+                                passCtrl.text.isNotEmpty) {
+                              await library.signInCloud(
+                                email: emailCtrl.text.trim(),
+                                password: passCtrl.text,
+                              );
+                            }
+                            await library.syncWithCloud(
+                              currentTrack: player.currentTrack,
+                              currentPositionSeconds: player.position.inSeconds,
+                              localPlaybackAt: player.lastLocalPlaybackAt,
+                            );
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              setDialogState(() {
+                                busy = false;
+                                inlineError =
+                                    YouTubeMusicService.formatUserFriendlyError(e);
+                              });
+                            }
+                          }
+                        },
+                  child: busy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Connect & Sync'),
                 ),
               ],
-            ),
-          ),
-          actions: [
-            if (library.syncState.isConnected)
-              TextButton(
-                onPressed: () async {
-                  await library.syncWithCloud(
-                    currentTrack: player.currentTrack,
-                    currentPositionSeconds: player.position.inSeconds,
-                    localPlaybackAt: player.lastLocalPlaybackAt,
-                  );
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                },
-                child: const Text('Sync Now'),
-              ),
-            FilledButton(
-              onPressed: () async {
-                try {
-                  await library.configureCloudSync(
-                    supabaseUrl: urlCtrl.text,
-                    anonKey: keyCtrl.text,
-                  );
-                  if (emailCtrl.text.trim().isNotEmpty &&
-                      passCtrl.text.isNotEmpty) {
-                    await library.signInCloud(
-                      email: emailCtrl.text.trim(),
-                      password: passCtrl.text,
-                    );
-                  }
-                  await library.syncWithCloud(
-                    currentTrack: player.currentTrack,
-                    currentPositionSeconds: player.position.inSeconds,
-                    localPlaybackAt: player.lastLocalPlaybackAt,
-                  );
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                } catch (e) {
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(e.toString())),
-                  );
-                }
-              },
-              child: const Text('Connect & Sync'),
-            ),
-          ],
+            );
+          },
         );
       },
-    );
+    ).whenComplete(() {
+      urlCtrl.dispose();
+      keyCtrl.dispose();
+      emailCtrl.dispose();
+      passCtrl.dispose();
+    });
   }
 }
 

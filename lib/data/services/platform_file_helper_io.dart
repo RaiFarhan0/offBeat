@@ -26,11 +26,40 @@ class PlatformFileHelper {
   static const Set<String> _supportedAudioExts = {
     'mp3',
     'm4a',
+    'mp4',
+    'webm',
     'opus',
     'ogg',
     'flac',
     'wav',
     'aac',
+  };
+
+  static final Set<String> _activePartPaths = <String>{};
+
+  static const Set<String> _windowsReservedNames = {
+    'con',
+    'prn',
+    'aux',
+    'nul',
+    'com1',
+    'com2',
+    'com3',
+    'com4',
+    'com5',
+    'com6',
+    'com7',
+    'com8',
+    'com9',
+    'lpt1',
+    'lpt2',
+    'lpt3',
+    'lpt4',
+    'lpt5',
+    'lpt6',
+    'lpt7',
+    'lpt8',
+    'lpt9',
   };
 
   static Future<String> getDownloadsDirectoryPath() async {
@@ -70,7 +99,9 @@ class PlatformFileHelper {
       if (!await dir.exists()) return 0;
       var removed = 0;
       await for (final entity in dir.list(followLinks: false)) {
-        if (entity is File && entity.path.toLowerCase().endsWith('.part')) {
+        if (entity is File &&
+            entity.path.toLowerCase().endsWith('.part') &&
+            !_activePartPaths.contains(entity.path)) {
           try {
             await entity.delete();
             removed++;
@@ -83,18 +114,44 @@ class PlatformFileHelper {
     }
   }
 
+  static bool _looksLikeHtmlError(List<int> headerBytes) {
+    final len = headerBytes.length < 128 ? headerBytes.length : 128;
+    final prefix = String.fromCharCodes(headerBytes.sublist(0, len))
+        .trimLeft()
+        .toLowerCase();
+    return prefix.startsWith('<!doctype html') ||
+        prefix.startsWith('<html') ||
+        prefix.startsWith('<?xml');
+  }
+
   static Future<int> writeStreamToFile({
     required Stream<List<int>> byteStream,
     required String targetPath,
     required int totalBytes,
     required void Function(double progress) onProgress,
+    bool Function()? isCancelled,
   }) async {
     final tempFile = File('$targetPath.part');
+    await tempFile.parent.create(recursive: true);
+    _activePartPaths.add(tempFile.path);
     final sink = tempFile.openWrite();
     var received = 0;
+    final headSample = <int>[];
 
     try {
       await for (final chunk in byteStream) {
+        if (isCancelled != null && isCancelled()) {
+          throw StateError('Download cancelled.');
+        }
+        if (headSample.length < 128 && chunk.isNotEmpty) {
+          final need = 128 - headSample.length;
+          headSample.addAll(chunk.take(need));
+        }
+        if (totalBytes > 0 && received + chunk.length > totalBytes) {
+          throw StateError(
+            'Stream exceeded expected size (${received + chunk.length} / $totalBytes bytes).',
+          );
+        }
         sink.add(chunk);
         received += chunk.length;
         if (totalBytes > 0) {
@@ -107,7 +164,10 @@ class PlatformFileHelper {
       if (received <= 0) {
         throw StateError('Empty audio stream received.');
       }
-      if (totalBytes > 0 && received < totalBytes) {
+      if (_looksLikeHtmlError(headSample)) {
+        throw StateError('Received HTML/error response instead of audio.');
+      }
+      if (totalBytes > 0 && received != totalBytes) {
         throw StateError(
           'Incomplete download ($received / $totalBytes bytes).',
         );
@@ -116,11 +176,34 @@ class PlatformFileHelper {
         throw StateError('Incomplete download ($received bytes).');
       }
 
+      // Atomic swap with backup so a failed rename never deletes a working file.
       final finalFile = File(targetPath);
-      if (await finalFile.exists()) {
-        await finalFile.delete();
+      final backupFile = File('$targetPath.bak');
+      var movedExistingToBackup = false;
+      try {
+        if (await backupFile.exists()) {
+          await backupFile.delete();
+        }
+        if (await finalFile.exists()) {
+          await finalFile.rename(backupFile.path);
+          movedExistingToBackup = true;
+        }
+        await tempFile.rename(targetPath);
+        if (movedExistingToBackup && await backupFile.exists()) {
+          try {
+            await backupFile.delete();
+          } catch (_) {}
+        }
+      } catch (_) {
+        if (movedExistingToBackup &&
+            await backupFile.exists() &&
+            !await finalFile.exists()) {
+          try {
+            await backupFile.rename(targetPath);
+          } catch (_) {}
+        }
+        rethrow;
       }
-      await tempFile.rename(targetPath);
       onProgress(1.0);
       return received;
     } catch (e) {
@@ -133,37 +216,82 @@ class PlatformFileHelper {
         }
       } catch (_) {}
       rethrow;
+    } finally {
+      _activePartPaths.remove(tempFile.path);
     }
   }
 
   static Future<List<LocalAudioEntry>> scanDirectoryForAudio(
     String directoryPath,
   ) async {
-    final dir = Directory(directoryPath);
-    if (!await dir.exists()) return const [];
+    final root = Directory(directoryPath);
+    if (!await root.exists()) return const [];
 
     final entries = <LocalAudioEntry>[];
-    await for (final entity in dir.list(recursive: true, followLinks: false)) {
-      if (entity is! File) continue;
-      final name = entity.uri.pathSegments.isNotEmpty
-          ? entity.uri.pathSegments.last
-          : entity.path;
-      final dot = name.lastIndexOf('.');
-      if (dot <= 0 || dot == name.length - 1) continue;
-      final ext = name.substring(dot + 1).toLowerCase();
-      if (!_supportedAudioExts.contains(ext)) continue;
+    final stack = <Directory>[root];
+    final seenDirs = <String>{};
 
-      final stat = await entity.stat();
-      entries.add(
-        LocalAudioEntry(
-          path: entity.path,
-          fileName: name.substring(0, dot),
-          extension: ext.toUpperCase(),
-          sizeBytes: stat.size,
-        ),
-      );
+    while (stack.isNotEmpty) {
+      final current = stack.removeLast();
+      if (!seenDirs.add(current.path)) continue;
+      try {
+        await for (final entity in current.list(followLinks: false)) {
+          if (entity is Directory) {
+            stack.add(entity);
+            continue;
+          }
+          if (entity is! File) continue;
+          final name = entity.uri.pathSegments.isNotEmpty
+              ? entity.uri.pathSegments.last
+              : entity.path.split(RegExp(r'[\\/]')).last;
+          final dot = name.lastIndexOf('.');
+          if (dot <= 0 || dot == name.length - 1) continue;
+          final ext = name.substring(dot + 1).toLowerCase();
+          if (!_supportedAudioExts.contains(ext)) continue;
+
+          try {
+            final stat = await entity.stat();
+            if (stat.size <= 0) continue;
+            entries.add(
+              LocalAudioEntry(
+                path: entity.path,
+                fileName: name.substring(0, dot),
+                extension: ext.toUpperCase(),
+                sizeBytes: stat.size,
+              ),
+            );
+          } catch (_) {}
+        }
+      } catch (_) {
+        // Skip restricted subdirectories without aborting the entire scan.
+      }
     }
     return entries;
+  }
+
+  static String sanitizeExportFileName(String rawName, {String fallbackExt = 'ogg'}) {
+    var cleaned = rawName
+        .replaceAll(RegExp(r'[\x00-\x1f\x7f\\/:*?"<>|]+'), '_')
+        .replaceAll(RegExp(r'\.{2,}'), '_')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .replaceAll(RegExp(r'^[.\s]+|[.\s]+$'), '');
+    if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+      return 'offbeat_track.$fallbackExt';
+    }
+    final dot = cleaned.lastIndexOf('.');
+    var stem = dot > 0 ? cleaned.substring(0, dot) : cleaned;
+    final ext = dot > 0 && dot < cleaned.length - 1
+        ? cleaned.substring(dot + 1).toLowerCase()
+        : fallbackExt;
+    stem = stem.replaceAll(RegExp(r'^[.\s]+|[.\s]+$'), '');
+    if (stem.isEmpty || _windowsReservedNames.contains(stem.toLowerCase())) {
+      stem = 'offbeat_track_$stem'.replaceAll(RegExp(r'_$'), '');
+    }
+    if (stem.length > 100) {
+      stem = stem.substring(0, 100).trimRight();
+    }
+    return '$stem.$ext';
   }
 
   static const MethodChannel _mediaExportChannel =
@@ -179,11 +307,14 @@ class PlatformFileHelper {
     if (!await src.exists()) {
       throw StateError('Offline audio file not found.');
     }
-    final sanitized = fileName
-        .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    final finalName = sanitized.isNotEmpty ? sanitized : 'offbeat_track.ogg';
+    final fallbackExt = switch (mimeType.toLowerCase()) {
+      'audio/mp4' || 'audio/m4a' || 'audio/aac' => 'm4a',
+      'audio/webm' => 'webm',
+      'audio/mpeg' => 'mp3',
+      'audio/flac' => 'flac',
+      _ => 'ogg',
+    };
+    final finalName = sanitizeExportFileName(fileName, fallbackExt: fallbackExt);
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       final exported = await _mediaExportChannel.invokeMethod<String>(

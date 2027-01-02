@@ -84,7 +84,7 @@ class _SmartPlaylistEditorBodyState extends State<_SmartPlaylistEditorBody> {
       if (!mounted) return;
       setState(() {
         _rules = parsed.rules;
-        if (_nameCtrl.text.trim().isEmpty || widget.existing == null) {
+        if (_nameCtrl.text.trim().isEmpty) {
           _nameCtrl.text = parsed.name;
         }
         _artistCtrl.text = parsed.rules.artistContains ?? '';
@@ -101,27 +101,35 @@ class _SmartPlaylistEditorBodyState extends State<_SmartPlaylistEditorBody> {
     }
   }
 
+  bool _saving = false;
+
   Future<void> _save() async {
-    final finalRules = _rules.copyWith(
-      artistContains: _artistCtrl.text.trim(),
-      clearArtist: _artistCtrl.text.trim().isEmpty,
-      keyword: _keywordCtrl.text.trim(),
-      clearKeyword: _keywordCtrl.text.trim().isEmpty,
-    );
-    final name = _nameCtrl.text.trim().isEmpty
-        ? 'Smart Mix'
-        : _nameCtrl.text.trim();
-    SmartPlaylist saved;
-    if (widget.existing != null) {
-      saved = widget.existing!.copyWith(name: name, rules: finalRules);
-      await widget.library.updateSmartPlaylist(saved);
-    } else {
-      saved = await widget.library.createSmartPlaylist(
-        name: name,
-        rules: finalRules,
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final finalRules = _rules.copyWith(
+        artistContains: _artistCtrl.text.trim(),
+        clearArtist: _artistCtrl.text.trim().isEmpty,
+        keyword: _keywordCtrl.text.trim(),
+        clearKeyword: _keywordCtrl.text.trim().isEmpty,
       );
+      final name = _nameCtrl.text.trim().isEmpty
+          ? 'Smart Mix'
+          : _nameCtrl.text.trim();
+      SmartPlaylist saved;
+      if (widget.existing != null) {
+        saved = widget.existing!.copyWith(name: name, rules: finalRules);
+        await widget.library.updateSmartPlaylist(saved);
+      } else {
+        saved = await widget.library.createSmartPlaylist(
+          name: name,
+          rules: finalRules,
+        );
+      }
+      if (mounted) Navigator.of(context).pop(saved);
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-    if (mounted) Navigator.of(context).pop(saved);
   }
 
   @override

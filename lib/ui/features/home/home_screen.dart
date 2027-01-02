@@ -707,9 +707,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     onDownloadTap: () => widget.library.downloadTrack(track),
                     onQueueTap: () {
                       widget.player.addToQueue(track);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Added "${track.title}" to queue')),
-                      );
                     },
                     onAddToPlaylistTap: () => showAddToPlaylistSheet(
                       context,
@@ -1415,19 +1412,30 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
+    var spinnerOpen = true;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(strokeWidth: 2),
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: Center(
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
       ),
-    );
+    ).whenComplete(() => spinnerOpen = false);
+
+    void closeSpinner() {
+      if (spinnerOpen && context.mounted) {
+        spinnerOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
 
     try {
       if (item.kind == SpotifyHomeItemKind.playlist) {
         final pl = await widget.library.fetchSpotifyPlaylistById(item.id);
         if (!context.mounted) return;
-        Navigator.of(context).pop();
+        closeSpinner();
         if (pl == null || pl.tracks.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Could not load playlist tracks.')),
@@ -1443,12 +1451,17 @@ class _HomeScreenState extends State<HomeScreen> {
           savablePlaylist: pl,
         );
       } else {
-        final albumData = await widget.library.fetchSpotifyAlbumById(item.id);
+        final albumData = await widget.library.fetchSpotifyAlbumById(
+          item.id,
+          albumTitleHint: item.title,
+        );
         if (!context.mounted) return;
-        Navigator.of(context).pop();
+        closeSpinner();
         if (albumData == null || albumData.tracks.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not load album tracks.')),
+            const SnackBar(
+              content: Text('Could not load album tracks offline or online.'),
+            ),
           );
           return;
         }
@@ -1477,9 +1490,13 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (e) {
       if (!context.mounted) return;
-      Navigator.of(context).pop();
+      closeSpinner();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to load: $e')),
+        SnackBar(
+          content: Text(
+            'Failed to load: ${YouTubeMusicService.formatUserFriendlyError(e)}',
+          ),
+        ),
       );
     }
   }
@@ -1967,17 +1984,21 @@ class TrackRowCard extends StatelessWidget {
 
     if (onQueueTap == null && onDownloadTap == null) return card;
 
+    final canDownload = onDownloadTap != null && !track.isOfflineReady;
     return Dismissible(
-      key: ValueKey('swipe_${track.id}_${track.title.hashCode}'),
+      key: UniqueKey(),
+      direction: (onQueueTap != null && canDownload)
+          ? DismissDirection.horizontal
+          : (onQueueTap != null
+              ? DismissDirection.startToEnd
+              : DismissDirection.endToStart),
       confirmDismiss: (dir) async {
         if (dir == DismissDirection.startToEnd && onQueueTap != null) {
           onQueueTap!();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Added "${track.title}" to queue')),
           );
-        } else if (dir == DismissDirection.endToStart &&
-            onDownloadTap != null &&
-            !track.isOfflineReady) {
+        } else if (dir == DismissDirection.endToStart && canDownload) {
           onDownloadTap!();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Saving "${track.title}" offline')),

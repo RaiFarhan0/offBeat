@@ -189,9 +189,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         std::string action;
         switch (cmd) {
           case APPCOMMAND_MEDIA_PLAY_PAUSE:
-          case APPCOMMAND_MEDIA_PLAY:
-          case APPCOMMAND_MEDIA_PAUSE:
             action = "play_pause";
+            break;
+          case APPCOMMAND_MEDIA_PLAY:
+            action = "play";
+            break;
+          case APPCOMMAND_MEDIA_PAUSE:
+            action = "pause";
             break;
           case APPCOMMAND_MEDIA_NEXTTRACK:
             action = "next";
@@ -213,7 +217,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
     }
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

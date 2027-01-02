@@ -1,5 +1,6 @@
 package com.offbeat.offbeat
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -111,6 +112,7 @@ class MainActivity : AudioServiceActivity() {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "image/png"
                             putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri("Share image", uri)
                             if (text.isNotEmpty()) {
                                 putExtra(Intent.EXTRA_TEXT, text)
                             }
@@ -123,13 +125,17 @@ class MainActivity : AudioServiceActivity() {
                     }
                 }
                 "shareText" -> {
-                    val text = call.argument<String>("text") ?: ""
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, text)
+                    try {
+                        val text = call.argument<String>("text") ?: ""
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        startActivity(Intent.createChooser(intent, "Share via offBeat"))
+                        result.success(true)
+                    } catch (t: Throwable) {
+                        result.error("SHARE_ERR", t.message, null)
                     }
-                    startActivity(Intent.createChooser(intent, "Share via offBeat"))
-                    result.success(true)
                 }
                 else -> result.notImplemented()
             }
@@ -176,9 +182,15 @@ class MainActivity : AudioServiceActivity() {
         if (!source.exists()) {
             throw IllegalStateException("Offline audio file not found")
         }
+        val safeName = File(fileName).name
+            .replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_")
+            .trim()
+        if (safeName.isEmpty() || safeName == "." || safeName == "..") {
+            throw IllegalArgumentException("Invalid export file name")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Audio.Media.DISPLAY_NAME, safeName)
                 put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
                 put(
                     MediaStore.Audio.Media.RELATIVE_PATH,
@@ -200,7 +212,7 @@ class MainActivity : AudioServiceActivity() {
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
                 }
                 resolver.update(uri, clear, null, null)
-                return "Music/Offbeat/$fileName"
+                return "Music/Offbeat/$safeName"
             } catch (t: Throwable) {
                 try {
                     resolver.delete(uri, null, null)
@@ -211,7 +223,10 @@ class MainActivity : AudioServiceActivity() {
             @Suppress("DEPRECATION")
             val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
             val dir = File(base, "Offbeat").apply { mkdirs() }
-            val target = File(dir, fileName)
+            val target = File(dir, safeName).canonicalFile
+            if (!target.path.startsWith(dir.canonicalPath + File.separator)) {
+                throw SecurityException("Invalid export target path")
+            }
             source.copyTo(target, overwrite = true)
             return target.absolutePath
         }
@@ -310,7 +325,11 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        val pending = pendingSpotifyLoginResult
         pendingSpotifyLoginResult = null
+        try {
+            pending?.error("CANCELLED", "Flutter engine detached", null)
+        } catch (_: Throwable) {}
         widgetChannel = null
         audioDeviceCallback?.let { cb ->
             try {

@@ -57,6 +57,14 @@ class _AppShellState extends State<AppShell>
   }
 
   @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTabIndex != widget.initialTabIndex) {
+      _tabIndex = widget.initialTabIndex;
+    }
+  }
+
+  @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     _playerSheetCtrl.dispose();
@@ -169,6 +177,9 @@ class _AppShellState extends State<AppShell>
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 900;
+        if (!isDesktop && _tabIndex >= 4) {
+          _tabIndex = 0;
+        }
         if (isDesktop) {
           return _buildDesktopShell(context);
         }
@@ -402,6 +413,7 @@ class _AppShellState extends State<AppShell>
                   library: widget.library,
                   player: widget.player,
                   youtube: widget.youtube,
+                  metadata: _metadata,
                   onOpenNowPlaying: () {},
                   isDesktopShell: true,
                 ),
@@ -409,6 +421,7 @@ class _AppShellState extends State<AppShell>
                   library: widget.library,
                   player: widget.player,
                   youtube: widget.youtube,
+                  metadata: _metadata,
                   onOpenNowPlaying: () {},
                   isDesktopShell: true,
                   selectedPlaylistId: _selectedPlaylistId,
@@ -481,6 +494,7 @@ class _AppShellState extends State<AppShell>
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final mobileTabIndex = _tabIndex.clamp(0, 3);
           final screenW = constraints.maxWidth;
           final screenH = constraints.maxHeight;
           final miniBottomFromScreen = navBarHeight + bottomInset + miniBottomGap;
@@ -490,8 +504,9 @@ class _AppShellState extends State<AppShell>
           final safeFullH = (screenH - topInset - bottomInset).clamp(320.0, 2000.0);
           final fullHPad = (screenW * 0.075).clamp(20.0, 36.0);
           final fullContentW = (screenW - fullHPad * 2).clamp(120.0, 420.0);
+          final artMin = fullContentW < 160.0 ? fullContentW : 160.0;
           final fullArtSize = safeFullH < 740
-              ? (safeFullH * 0.30).clamp(160.0, fullContentW)
+              ? (safeFullH * 0.30).clamp(artMin, fullContentW)
               : fullContentW;
           final miniArtSize = 40.0;
           final miniArtX = miniMarginH + 10.0;
@@ -527,9 +542,9 @@ class _AppShellState extends State<AppShell>
                   child: SafeArea(
                     bottom: false,
                     child: _AnimatedTabTransition(
-                      index: _tabIndex,
+                      index: mobileTabIndex,
                       child: IndexedStack(
-                        index: _tabIndex,
+                        index: mobileTabIndex,
                         children: [
                           HomeScreen(
                             library: widget.library,
@@ -544,12 +559,14 @@ class _AppShellState extends State<AppShell>
                             library: widget.library,
                             player: widget.player,
                             youtube: widget.youtube,
+                            metadata: _metadata,
                             onOpenNowPlaying: _openMobileNowPlaying,
                           ),
                           PlaylistsLibraryScreen(
                             library: widget.library,
                             player: widget.player,
                             youtube: widget.youtube,
+                            metadata: _metadata,
                             onOpenNowPlaying: _openMobileNowPlaying,
                             selectedPlaylistId: _selectedPlaylistId,
                             onSelectPlaylist: (id) =>
@@ -589,7 +606,7 @@ class _AppShellState extends State<AppShell>
                           removeBottom: true,
                           child: NavigationBar(
                             height: navBarHeight,
-                            selectedIndex: _tabIndex,
+                            selectedIndex: mobileTabIndex,
                             onDestinationSelected: (idx) =>
                                 setState(() => _tabIndex = idx),
                             destinations: const [

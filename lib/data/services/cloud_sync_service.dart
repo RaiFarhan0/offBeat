@@ -10,6 +10,7 @@ import '../../domain/models/track.dart';
 class CloudSyncService {
   bool _initialized = false;
   String _activeUrl = '';
+  String _activeAnonKey = '';
 
   bool get isInitialized => _initialized;
 
@@ -20,11 +21,21 @@ class CloudSyncService {
     final url = supabaseUrl.trim();
     final key = anonKey.trim();
     if (url.isEmpty || key.isEmpty) return false;
-    if (_initialized && _activeUrl == url) return true;
+    final parsed = Uri.tryParse(url);
+    if (parsed == null || parsed.scheme != 'https' || parsed.host.isEmpty) {
+      throw ArgumentError('Supabase URL must be a valid https:// URL.');
+    }
+    if (_initialized) {
+      if (_activeUrl == url && _activeAnonKey == key) return true;
+      throw StateError(
+        'Restart the app to apply a new Supabase URL or Anon Key.',
+      );
+    }
 
     await Supabase.initialize(url: url, publishableKey: key);
     _initialized = true;
     _activeUrl = url;
+    _activeAnonKey = key;
     return true;
   }
 
@@ -34,6 +45,7 @@ class CloudSyncService {
   Future<String> signInOrSignUp({
     required String email,
     required String password,
+    bool createAccountIfMissing = false,
   }) async {
     if (!_initialized) {
       throw StateError('Configure your free Supabase URL & Anon Key first.');
@@ -42,9 +54,20 @@ class CloudSyncService {
     try {
       final res = await auth.signInWithPassword(email: email, password: password);
       return res.user?.email ?? email;
-    } on AuthException {
-      final res = await auth.signUp(email: email, password: password);
-      return res.user?.email ?? email;
+    } on AuthException catch (e) {
+      final msg = e.message.toLowerCase();
+      final isInvalidCreds = msg.contains('invalid login credentials') ||
+          msg.contains('user not found');
+      if (createAccountIfMissing && isInvalidCreds) {
+        final res = await auth.signUp(email: email, password: password);
+        if (res.session == null && auth.currentUser == null) {
+          throw StateError(
+            'Account created! Confirm your email address before syncing.',
+          );
+        }
+        return res.user?.email ?? email;
+      }
+      rethrow;
     }
   }
 
@@ -134,34 +157,60 @@ class CloudSyncService {
 
     if (data == null) return null;
 
-    final rawPlaylists = data['playlists_json'] as String? ?? '[]';
-    final playlists = (jsonDecode(rawPlaylists) as List<dynamic>)
-        .whereType<Map<String, dynamic>>()
-        .map(OffbeatPlaylist.fromJson)
-        .toList();
+    final rawPlaylists = data['playlists_json'];
+    final playlists = <OffbeatPlaylist>[];
+    if (rawPlaylists is String && rawPlaylists.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawPlaylists);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              try {
+                playlists.add(
+                  OffbeatPlaylist.fromJson(Map<String, dynamic>.from(item)),
+                );
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+    }
 
-    final likedIds = (data['liked_ids'] as List<dynamic>? ?? const [])
-        .map((e) => e.toString())
-        .toSet();
+    final rawLiked = data['liked_ids'];
+    final likedIds = rawLiked is List
+        ? rawLiked.whereType<String>().toSet()
+        : <String>{};
 
-    final rawRematches =
-        data['rematched_sources'] as Map<String, dynamic>? ?? const {};
-    final rematches = rawRematches.map((k, v) => MapEntry(k, v.toString()));
+    final rawRematches = data['rematched_sources'];
+    final rematches = <String, String>{};
+    if (rawRematches is Map) {
+      for (final entry in rawRematches.entries) {
+        rematches[entry.key.toString()] = entry.value.toString();
+      }
+    }
 
+    final handoffDevice = data['handoff_device_name'] is String
+        ? data['handoff_device_name'] as String
+        : null;
+    final rawUpdated = data['updated_at'];
+    final rawPos = data['handoff_position_seconds'];
     final syncState = SyncDeviceState(
       accountEmail: user.email,
       isConnected: true,
-      lastSyncedAt: DateTime.tryParse(data['updated_at'] as String? ?? ''),
+      lastSyncedAt: rawUpdated is String ? DateTime.tryParse(rawUpdated) : null,
       connectedDevices: {
         'This Device',
-        if ((data['handoff_device_name'] as String?)?.isNotEmpty == true)
-          data['handoff_device_name'] as String,
+        if (handoffDevice != null && handoffDevice.isNotEmpty) handoffDevice,
       }.toList(),
-      handoffTrackId: data['handoff_track_id'] as String?,
-      handoffTrackTitle: data['handoff_track_title'] as String?,
+      handoffTrackId: data['handoff_track_id'] is String
+          ? data['handoff_track_id'] as String
+          : null,
+      handoffTrackTitle: data['handoff_track_title'] is String
+          ? data['handoff_track_title'] as String
+          : null,
       handoffPositionSeconds:
-          (data['handoff_position_seconds'] as num?)?.toInt() ?? 0,
-      handoffDeviceName: data['handoff_device_name'] as String?,
+          rawPos is num ? rawPos.toInt().clamp(0, 86400) : 0,
+      handoffDeviceName: handoffDevice,
     );
 
     return (

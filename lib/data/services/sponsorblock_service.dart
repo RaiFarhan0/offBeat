@@ -20,35 +20,42 @@ class SponsorBlockService {
   final http.Client _client;
 
   Future<List<SkipSegment>> fetchMusicSkipSegments(String videoId) async {
+    final cleanId = videoId.trim();
+    if (!RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(cleanId)) return const [];
+
     final uri = Uri.parse(
       'https://sponsor.ajay.app/api/skipSegments',
     ).replace(
       queryParameters: {
-        'videoID': videoId,
+        'videoID': cleanId,
         'categories': '["music_offtopic","intro","outro"]',
       },
     );
 
     try {
-      final res = await _client.get(uri);
+      final res = await _client.get(uri).timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return const [];
-      final decoded = jsonDecode(res.body);
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
       if (decoded is! List) return const [];
 
-      return decoded
-          .whereType<Map<String, dynamic>>()
-          .map((item) {
-            final segment = item['segment'] as List<dynamic>?;
-            if (segment == null || segment.length < 2) return null;
-            return SkipSegment(
-              startSec: (segment[0] as num).toDouble(),
-              endSec: (segment[1] as num).toDouble(),
-            );
-          })
-          .whereType<SkipSegment>()
-          .toList();
+      final out = <SkipSegment>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final segment = item['segment'];
+        if (segment is! List || segment.length < 2) continue;
+        final start = segment[0];
+        final end = segment[1];
+        if (start is! num || end is! num) continue;
+        final s = start.toDouble();
+        final e = end.toDouble();
+        if (!s.isFinite || !e.isFinite || s < 0 || e <= s) continue;
+        out.add(SkipSegment(startSec: s, endSec: e));
+      }
+      return out;
     } catch (_) {
       return const [];
     }
   }
+
+  void dispose() => _client.close();
 }

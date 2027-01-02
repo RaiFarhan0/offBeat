@@ -19,6 +19,7 @@ class PlatformFileHelper {
     required String targetPath,
     required int totalBytes,
     required void Function(double progress) onProgress,
+    bool Function()? isCancelled,
   }) async {
     throw UnsupportedError('Offline file writing is not supported on Web.');
   }
@@ -27,6 +28,9 @@ class PlatformFileHelper {
     String directoryPath,
   ) async =>
       const [];
+
+  static String sanitizeExportFileName(String rawName, {String fallbackExt = 'ogg'}) =>
+      rawName.replaceAll(RegExp(r'[\x00-\x1f\x7f\\/:*?"<>|]+'), '_').trim();
 
   static Future<String> exportAudioToMusic({
     required String sourcePath,

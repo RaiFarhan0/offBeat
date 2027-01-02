@@ -7,7 +7,7 @@ class SpotifyLoopbackServer {
 
   static bool get isSupported => false;
 
-  Future<void> start() async {
+  Future<void> start({String? expectedState}) async {
     throw UnsupportedError('Loopback OAuth server is only available on desktop.');
   }
 

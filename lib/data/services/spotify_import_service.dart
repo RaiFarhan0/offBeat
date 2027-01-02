@@ -186,12 +186,16 @@ class SpotifyImportService {
       _webClient.fetchAlbumById(session, albumId);
 
   static final RegExp _playlistIdRegex = RegExp(
-    r'open\.spotify\.com/(?:intl-[a-z-]+/)?playlist/([a-zA-Z0-9]+)',
+    r'open\.spotify\.com/(?:intl-[a-zA-Z-]+/)?(?:embed/)?(?:user/[^/]+/)?playlist/([a-zA-Z0-9]+)',
+    caseSensitive: false,
   );
+  static final RegExp _playlistUriRegex = RegExp(r'^spotify:playlist:([a-zA-Z0-9]+)$');
 
-  /// Extracts playlist ID from a Spotify URL or raw ID string.
+  /// Extracts playlist ID from a Spotify URL, URI, or raw 22-char ID string.
   static String? extractPlaylistId(String input) {
     final trimmed = input.trim();
+    final uriMatch = _playlistUriRegex.firstMatch(trimmed);
+    if (uriMatch != null) return uriMatch.group(1);
     final match = _playlistIdRegex.firstMatch(trimmed);
     if (match != null) return match.group(1);
     if (RegExp(r'^[a-zA-Z0-9]{22}$').hasMatch(trimmed)) return trimmed;
@@ -212,7 +216,7 @@ class SpotifyImportService {
         'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       },
-    );
+    ).timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
       throw StateError(
@@ -230,20 +234,28 @@ class SpotifyImportService {
       throw StateError('Unable to parse Spotify playlist metadata from page.');
     }
 
-    final jsonMap = jsonDecode(nextDataMatch.group(1)!) as Map<String, dynamic>;
-    final entity = (((jsonMap['props'] as Map<String, dynamic>?)?['pageProps']
-                as Map<String, dynamic>?)?['state']
-            as Map<String, dynamic>?)?['data']?['entity']
-        as Map<String, dynamic>?;
+    final decoded = jsonDecode(nextDataMatch.group(1)!);
+    final jsonMap = decoded is Map ? Map<String, dynamic>.from(decoded) : const <String, dynamic>{};
+    final props = jsonMap['props'];
+    final pageProps = props is Map ? props['pageProps'] : null;
+    final state = pageProps is Map ? pageProps['state'] : null;
+    final data = state is Map ? state['data'] : null;
+    final entityRaw = data is Map ? data['entity'] : null;
+    final entity = entityRaw is Map ? Map<String, dynamic>.from(entityRaw) : null;
 
     if (entity == null) {
       throw StateError('Spotify playlist appears empty or private.');
     }
 
-    final playlistName = entity['name'] as String? ?? 'Spotify Import';
-    final coverImages = entity['coverArt']?['sources'] as List<dynamic>?;
-    final coverUrl = coverImages != null && coverImages.isNotEmpty
-        ? (coverImages.first as Map<String, dynamic>)['url'] as String?
+    final playlistName = entity['name'] is String
+        ? entity['name'] as String
+        : 'Spotify Import';
+    final coverArt = entity['coverArt'];
+    final coverImages = coverArt is Map ? coverArt['sources'] : null;
+    final coverUrl = (coverImages is List &&
+            coverImages.isNotEmpty &&
+            coverImages.first is Map)
+        ? (coverImages.first as Map)['url'] as String?
         : null;
 
     final trackListRaw = entity['trackList'] as List<dynamic>? ?? const [];
@@ -296,13 +308,13 @@ class SpotifyImportService {
   Future<String?> fetchTrackArtwork(String spotifyTrackId) async {
     if (spotifyTrackId.isEmpty) return null;
     try {
-      final uri = Uri.parse(
-        'https://open.spotify.com/oembed?url=https://open.spotify.com/track/$spotifyTrackId',
-      );
+      final uri = Uri.https('open.spotify.com', '/oembed', {
+        'url': 'https://open.spotify.com/track/${Uri.encodeComponent(spotifyTrackId)}',
+      });
       final res = await _client.get(uri).timeout(const Duration(seconds: 6));
       if (res.statusCode != 200) return null;
-      final map = jsonDecode(res.body) as Map<String, dynamic>;
-      return map['thumbnail_url'] as String?;
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      return decoded is Map ? decoded['thumbnail_url'] as String? : null;
     } catch (_) {
       return null;
     }
@@ -339,12 +351,13 @@ class SpotifyImportService {
     return result;
   }
 
-  /// Generates a PKCE verifier and authorization URL for full Spotify account login.
+  /// Generates a PKCE verifier, CSRF state, and authorization URL for full Spotify account login.
   ({String codeVerifier, Uri authorizeUri}) createPkceAuthRequest({
     required String clientId,
     String redirectUri = defaultRedirectUri,
   }) {
     final verifier = _generateRandomVerifier();
+    final state = _generateRandomVerifier().substring(0, 24);
     final challengeBytes = sha256.convert(utf8.encode(verifier)).bytes;
     final challenge = base64UrlEncode(challengeBytes).replaceAll('=', '');
 
@@ -354,6 +367,7 @@ class SpotifyImportService {
       'scope': 'user-library-read playlist-read-private playlist-read-collaborative',
       'code_challenge_method': 'S256',
       'code_challenge': challenge,
+      'state': state,
       'redirect_uri': redirectUri,
     });
 
@@ -377,12 +391,12 @@ class SpotifyImportService {
         'redirect_uri': redirectUri,
         'code_verifier': codeVerifier,
       },
-    );
+    ).timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) {
       throw StateError('Spotify token exchange failed (${res.statusCode}).');
     }
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final token = data['access_token'] as String?;
+    final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+    final token = decoded is Map ? decoded['access_token'] as String? : null;
     if (token == null || token.isEmpty) {
       throw StateError('Spotify access token missing from response.');
     }
@@ -394,22 +408,24 @@ class SpotifyImportService {
     final res = await _client.get(
       Uri.https('api.spotify.com', '/v1/me/playlists', {'limit': '25'}),
       headers: {'Authorization': 'Bearer $accessToken'},
-    );
+    ).timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) {
       throw StateError('Failed to load Spotify playlists (${res.statusCode}).');
     }
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final items = data['items'] as List<dynamic>? ?? const [];
+    final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+    final items = (decoded is Map && decoded['items'] is List)
+        ? decoded['items'] as List
+        : const [];
 
     final playlists = <OffbeatPlaylist>[];
     for (final raw in items) {
-      if (raw is! Map<String, dynamic>) continue;
-      final id = raw['id'] as String? ?? '';
+      if (raw is! Map) continue;
+      final id = raw['id'] is String ? raw['id'] as String : '';
       if (id.isEmpty) continue;
-      final name = raw['name'] as String? ?? 'Spotify Playlist';
-      final images = raw['images'] as List<dynamic>?;
-      final art = images != null && images.isNotEmpty
-          ? (images.first as Map<String, dynamic>)['url'] as String?
+      final name = raw['name'] is String ? raw['name'] as String : 'Spotify Playlist';
+      final images = raw['images'];
+      final art = (images is List && images.isNotEmpty && images.first is Map)
+          ? (images.first as Map)['url'] as String?
           : null;
       final tracks = await _fetchPlaylistTracks(accessToken, id);
       playlists.add(
@@ -433,30 +449,43 @@ class SpotifyImportService {
     String playlistId,
   ) async {
     final res = await _client.get(
-      Uri.https('api.spotify.com', '/v1/playlists/$playlistId/tracks', {'limit': '100'}),
+      Uri.https(
+        'api.spotify.com',
+        '/v1/playlists/${Uri.encodeComponent(playlistId)}/tracks',
+        {'limit': '100'},
+      ),
       headers: {'Authorization': 'Bearer $accessToken'},
-    );
-    if (res.statusCode != 200) return const [];
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final items = data['items'] as List<dynamic>? ?? const [];
+    ).timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) {
+      throw StateError(
+        'Failed to load tracks for Spotify playlist (HTTP ${res.statusCode}).',
+      );
+    }
+    final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+    final items = (decoded is Map && decoded['items'] is List)
+        ? decoded['items'] as List
+        : const [];
     final tracks = <Track>[];
 
     for (final entry in items) {
-      if (entry is! Map<String, dynamic>) continue;
+      if (entry is! Map) continue;
       final t = entry['track'];
-      if (t is! Map<String, dynamic>) continue;
+      if (t is! Map) continue;
       final id = t['id'] as String?;
       final title = t['name'] as String?;
       if (id == null || title == null) continue;
-      final artists = (t['artists'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map((a) => a['name'] as String? ?? '')
+      final artists = (t['artists'] is List ? t['artists'] as List : const [])
+          .whereType<Map>()
+          .map((a) => a['name'] is String ? a['name'] as String : '')
           .where((n) => n.isNotEmpty)
           .join(', ');
-      final album = (t['album'] as Map<String, dynamic>?)?['name'] as String? ?? '';
-      final images = (t['album'] as Map<String, dynamic>?)?['images'] as List<dynamic>?;
-      final art = images != null && images.isNotEmpty
-          ? (images.first as Map<String, dynamic>)['url'] as String?
+      final albumObj = t['album'];
+      final album = (albumObj is Map && albumObj['name'] is String)
+          ? albumObj['name'] as String
+          : '';
+      final images = albumObj is Map ? albumObj['images'] : null;
+      final art = (images is List && images.isNotEmpty && images.first is Map)
+          ? (images.first as Map)['url'] as String?
           : null;
       tracks.add(
         Track(

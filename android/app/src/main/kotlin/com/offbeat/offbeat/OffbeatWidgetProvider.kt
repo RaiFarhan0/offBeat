@@ -105,28 +105,36 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
     ) {
         val state = readState(context, widgetData)
         val artBitmap = decodeArtworkSafely(state.artPath, maxDim = 960)
-        val palette = computePalette(context, artBitmap, state.accentArgb)
+        try {
+            val palette = computePalette(context, artBitmap, state.accentArgb)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val view2x2 = buildRemoteViews(context, WidgetSize.S2X2, state, artBitmap, palette)
-            val view4x1 = buildRemoteViews(context, WidgetSize.S4X1, state, artBitmap, palette)
-            val view4x2 = buildRemoteViews(context, WidgetSize.S4X2, state, artBitmap, palette)
-            val viewMap = mapOf(
-                SizeF(110f, 110f) to view2x2,
-                SizeF(220f, 64f) to view4x1,
-                SizeF(220f, 120f) to view4x2,
-            )
-            appWidgetManager.updateAppWidget(appWidgetId, RemoteViews(viewMap))
-        } else {
-            val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) ?: 250
-            val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 120) ?: 120
-            val size = when {
-                minH < 96 -> WidgetSize.S4X1
-                minW < 190 -> WidgetSize.S2X2
-                else -> WidgetSize.S4X2
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val view2x2 = buildRemoteViews(context, WidgetSize.S2X2, state, artBitmap, palette)
+                val view4x1 = buildRemoteViews(context, WidgetSize.S4X1, state, artBitmap, palette)
+                val view4x2 = buildRemoteViews(context, WidgetSize.S4X2, state, artBitmap, palette)
+                val viewMap = mapOf(
+                    SizeF(110f, 110f) to view2x2,
+                    SizeF(220f, 64f) to view4x1,
+                    SizeF(220f, 120f) to view4x2,
+                )
+                try {
+                    appWidgetManager.updateAppWidget(appWidgetId, RemoteViews(viewMap))
+                } catch (_: Throwable) {}
+            } else {
+                val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) ?: 250
+                val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 120) ?: 120
+                val size = when {
+                    minH < 96 -> WidgetSize.S4X1
+                    minW < 190 -> WidgetSize.S2X2
+                    else -> WidgetSize.S4X2
+                }
+                val views = buildRemoteViews(context, size, state, artBitmap, palette)
+                try {
+                    appWidgetManager.updateAppWidget(appWidgetId, views)
+                } catch (_: Throwable) {}
             }
-            val views = buildRemoteViews(context, size, state, artBitmap, palette)
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+        } finally {
+            artBitmap?.recycle()
         }
     }
 
@@ -230,24 +238,24 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
             WidgetSize.S4X2 -> renderPixelMediaBg(
                 artBitmap,
                 palette.baseColor,
-                720,
-                360,
+                600,
+                300,
                 clipRadius = if (clipInBitmap) 48f else 0f,
                 rightFocus = true,
             )
             WidgetSize.S4X1 -> renderPixelMediaBg(
                 artBitmap,
                 palette.baseColor,
-                560,
-                132,
+                520,
+                124,
                 clipRadius = if (clipInBitmap) 40f else 0f,
                 rightFocus = false,
             )
             WidgetSize.S2X2 -> renderSquareArtBg(
                 artBitmap,
                 palette.baseColor,
-                320,
-                320,
+                260,
+                260,
                 clipRadius = if (clipInBitmap) 44f else 0f,
             )
         }
@@ -328,7 +336,8 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
 
         if (art != null) {
             // Draw 4x2 artwork crisp and unblurred like Pixel's real media notification.
-            val artToDraw = if (rightFocus) art else downscaleBlur(art, 48)
+            val blurred = if (rightFocus) null else downscaleBlur(art, 48)
+            val artToDraw = blurred ?: art
             val src = centerCropRect(artToDraw.width, artToDraw.height, width, height)
             val dst = Rect(0, 0, width, height)
             val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -336,6 +345,9 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
                 alpha = 255
             }
             canvas.drawBitmap(artToDraw, src, dst, artPaint)
+            if (blurred != null && blurred !== art) {
+                blurred.recycle()
+            }
         }
 
         // Light, crystal-clear Pixel scrim: art details stay razor-sharp while white text pops.
@@ -387,7 +399,13 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
         }
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimV)
 
-        return if (clipRadius > 0f) roundBitmap(raw, clipRadius) else raw
+        return if (clipRadius > 0f) {
+            val rounded = roundBitmap(raw, clipRadius)
+            raw.recycle()
+            rounded
+        } else {
+            raw
+        }
     }
 
     private fun renderSquareArtBg(
@@ -424,7 +442,13 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
             )
         }
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrim)
-        return if (clipRadius > 0f) roundBitmap(raw, clipRadius) else raw
+        return if (clipRadius > 0f) {
+            val rounded = roundBitmap(raw, clipRadius)
+            raw.recycle()
+            rounded
+        } else {
+            raw
+        }
     }
 
     private fun roundBitmap(src: Bitmap, radius: Float): Bitmap {
@@ -458,7 +482,11 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
         val ratio = src.height.toFloat() / max(1, src.width).toFloat()
         val smallH = max(8, (smallWidth * ratio).roundToInt())
         val tiny = Bitmap.createScaledBitmap(src, max(8, smallWidth), smallH, true)
-        return Bitmap.createScaledBitmap(tiny, src.width, src.height, true)
+        val out = Bitmap.createScaledBitmap(tiny, src.width, src.height, true)
+        if (tiny !== out && tiny !== src) {
+            tiny.recycle()
+        }
+        return out
     }
 
     private fun centerCropRect(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Rect {
@@ -500,16 +528,22 @@ class OffbeatWidgetProvider : HomeWidgetProvider() {
         var bSum = 0L
         var weightSum = 0f
         val hsv = FloatArray(3)
-        for (y in 0 until sample.height) {
-            for (x in 0 until sample.width) {
-                val c = sample.getPixel(x, y)
-                Color.colorToHSV(c, hsv)
-                // Favor saturated mid-tone pixels over pure black/white borders.
-                val w = 0.25f + hsv[1] * 2.2f * min(hsv[2], 1f - hsv[2]) * 2f
-                rSum += (Color.red(c) * w).roundToInt()
-                gSum += (Color.green(c) * w).roundToInt()
-                bSum += (Color.blue(c) * w).roundToInt()
-                weightSum += w
+        try {
+            for (y in 0 until sample.height) {
+                for (x in 0 until sample.width) {
+                    val c = sample.getPixel(x, y)
+                    Color.colorToHSV(c, hsv)
+                    // Favor saturated mid-tone pixels over pure black/white borders.
+                    val w = 0.25f + hsv[1] * 2.2f * min(hsv[2], 1f - hsv[2]) * 2f
+                    rSum += (Color.red(c) * w).roundToInt()
+                    gSum += (Color.green(c) * w).roundToInt()
+                    bSum += (Color.blue(c) * w).roundToInt()
+                    weightSum += w
+                }
+            }
+        } finally {
+            if (sample !== bmp) {
+                sample.recycle()
             }
         }
         if (weightSum <= 0f) return Color.parseColor("#243B64")

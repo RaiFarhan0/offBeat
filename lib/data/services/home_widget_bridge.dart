@@ -14,6 +14,7 @@ class HomeWidgetBridge {
 
   static String? _cachedArtworkTrackId;
   static String? _cachedArtworkPath;
+  static int _updateSeq = 0;
 
   static bool get _supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -23,10 +24,12 @@ class HomeWidgetBridge {
     required bool isPlaying,
     bool isDark = false,
     bool isLiked = false,
+    bool offlineMode = false,
     double progressFraction = 0.0,
     Color? accentColor,
   }) async {
     if (!_supported) return;
+    final seq = ++_updateSeq;
     try {
       await HomeWidget.saveWidgetData<bool>('is_dark', isDark);
       final hex = accentColor != null
@@ -50,34 +53,64 @@ class HomeWidgetBridge {
           'source_badge',
           track.sourceBadgeLabel,
         );
-        final artPath = await _cacheArtworkForWidget(track);
+      }
+      // Push playback & text updates immediately so slow artwork never delays Play/Pause UI.
+      if (seq != _updateSeq) return;
+      await HomeWidget.updateWidget(androidName: _androidProvider);
+
+      if (track != null) {
+        final artPath = await _cacheArtworkForWidget(
+          track,
+          offlineMode: offlineMode,
+          seq: seq,
+        );
+        if (seq != _updateSeq) return;
         if (artPath != null) {
           await HomeWidget.saveWidgetData<String>('artwork_path', artPath);
+          await HomeWidget.updateWidget(androidName: _androidProvider);
+        } else if (_cachedArtworkTrackId != track.id) {
+          await HomeWidget.saveWidgetData<String>('artwork_path', '');
+          await HomeWidget.updateWidget(androidName: _androidProvider);
         }
       }
-      // When track is null, preserve the last saved track so the widget shows it with a Play button.
-      await HomeWidget.updateWidget(androidName: _androidProvider);
     } catch (_) {
       // Ignore in widget tests or unsupported launchers.
     }
   }
 
-  static Future<String?> _cacheArtworkForWidget(Track track) async {
+  static Future<String?> _cacheArtworkForWidget(
+    Track track, {
+    required bool offlineMode,
+    required int seq,
+  }) async {
     if (_cachedArtworkTrackId == track.id && _cachedArtworkPath != null) {
-      return _cachedArtworkPath;
+      if (File(_cachedArtworkPath!).existsSync()) {
+        return _cachedArtworkPath;
+      }
+      _cachedArtworkTrackId = null;
+      _cachedArtworkPath = null;
     }
+    if (offlineMode) return null;
     final url = track.artworkUrl;
-    if (url == null || url.isEmpty) return null;
+    if (url == null || !url.startsWith('http')) return null;
 
     try {
-      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200) return null;
+      final res =
+          await http.get(Uri.parse(url)).timeout(const Duration(seconds: 6));
+      if (seq != _updateSeq) return null;
+      if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/offbeat_widget_art.jpg');
-      await file.writeAsBytes(res.bodyBytes);
+      final tempFile = File('${dir.path}/offbeat_widget_art.tmp');
+      final finalFile = File('${dir.path}/offbeat_widget_art.jpg');
+      await tempFile.writeAsBytes(res.bodyBytes);
+      if (seq != _updateSeq) return null;
+      if (await finalFile.exists()) {
+        await finalFile.delete();
+      }
+      await tempFile.rename(finalFile.path);
       _cachedArtworkTrackId = track.id;
-      _cachedArtworkPath = file.path;
-      return file.path;
+      _cachedArtworkPath = finalFile.path;
+      return finalFile.path;
     } catch (_) {
       return null;
     }

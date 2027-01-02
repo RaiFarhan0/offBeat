@@ -1,10 +1,10 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:offbeat/data/services/cloud_sync_service.dart';
 import 'package:offbeat/data/services/devanagari_transliterator.dart';
 import 'package:offbeat/data/services/lastfm_service.dart';
@@ -1331,7 +1331,14 @@ https://example.com/midnight.mp3
       ]);
       await storage.savePlaylistSorts({'pl_1': 'title'});
 
-      final exportedRaw = await storage.exportLibraryJson();
+      final exportedDefault = await storage.exportLibraryJson();
+      final exportedDefaultMap =
+          jsonDecode(exportedDefault) as Map<String, dynamic>;
+      expect(exportedDefaultMap.containsKey('spotifySession'), isFalse);
+
+      final exportedRaw = await storage.exportLibraryJson(
+        includeSpotifySession: true,
+      );
 
       SharedPreferences.setMockInitialValues({'offbeat_onboarding_done': true});
       final lib = LibraryViewModel(
@@ -2321,6 +2328,19 @@ https://example.com/midnight.mp3
 
 class _FakeCloudSyncService extends CloudSyncService {
   _FakeCloudSyncService({this.remoteSnapshot});
+
+  @override
+  bool get isInitialized => true;
+
+  @override
+  User? get currentUser => User(
+        id: 'user-1',
+        appMetadata: const {},
+        userMetadata: const {},
+        aud: 'authenticated',
+        createdAt: '2026-01-01T00:00:00Z',
+        email: 'user@example.com',
+      );
 
   final ({
     List<OffbeatPlaylist> playlists,

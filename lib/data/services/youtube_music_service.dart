@@ -34,25 +34,37 @@ class ResolvedAudioStream {
 /// Pure-Dart YouTube Music / YouTube search, matching, and stream extractor.
 class YouTubeMusicService {
   factory YouTubeMusicService({YoutubeExplode? yt, http.Client? client}) {
+    final ownsInnerClient = yt == null && client == null;
+    final rawClient = client ?? createOffbeatHttpClient();
     final httpClient = _YouTubeStreamFixHttpClient(
-      client ?? createOffbeatHttpClient(),
+      rawClient,
+      closeInnerOnClose: ownsInnerClient,
     );
     return YouTubeMusicService._(
       yt: yt ?? YoutubeExplode(httpClient: YoutubeHttpClient(httpClient)),
       httpClient: httpClient,
-      ownsHttpClient: yt == null && client == null,
+      ownsYt: yt == null,
+      ownsWrapperClient: yt != null,
+      ownsInnerWhenYtProvided: yt != null && client == null,
+      rawInnerClient: rawClient,
     );
   }
 
   YouTubeMusicService._({
     required this._yt,
     required this._httpClient,
-    required this._ownsHttpClient,
+    required this._ownsYt,
+    required this._ownsWrapperClient,
+    required this._ownsInnerWhenYtProvided,
+    required this._rawInnerClient,
   });
 
   final YoutubeExplode _yt;
   final http.Client _httpClient;
-  final bool _ownsHttpClient;
+  final bool _ownsYt;
+  final bool _ownsWrapperClient;
+  final bool _ownsInnerWhenYtProvided;
+  final http.Client _rawInnerClient;
 
   String? _cachedVisitorData;
   DateTime? _visitorDataFetchedAt;
@@ -373,7 +385,14 @@ class YouTubeMusicService {
           final match = RegExp(r'"visitorData"\s*:\s*"([^"]+)"').firstMatch(res.body);
           final raw = match?.group(1);
           if (raw != null && raw.isNotEmpty) {
-            final decoded = Uri.decodeComponent(raw);
+            final unescaped = raw
+                .replaceAll(r'\u003d', '=')
+                .replaceAll(r'\u0026', '&')
+                .replaceAll(r'\/', '/');
+            String decoded = unescaped;
+            try {
+              decoded = Uri.decodeComponent(unescaped);
+            } catch (_) {}
             _cachedVisitorData = decoded;
             _visitorDataFetchedAt = DateTime.now();
             return decoded;
@@ -383,8 +402,11 @@ class YouTubeMusicService {
       return forceRefresh ? null : _cachedVisitorData;
     }
 
-    final pending = fetch().whenComplete(() {
-      _inFlightVisitorData = null;
+    late final Future<String?> pending;
+    pending = fetch().whenComplete(() {
+      if (identical(_inFlightVisitorData, pending)) {
+        _inFlightVisitorData = null;
+      }
     });
     _inFlightVisitorData = pending;
     return pending;
@@ -593,7 +615,7 @@ class YouTubeMusicService {
               matchScore: score,
             ),
           );
-          if (parsed.length >= limit) break;
+          if (parsed.length >= math.max(limit * 2, 16)) break;
         }
         candidates = parsed;
         if (candidates.isNotEmpty) break;
@@ -627,7 +649,7 @@ class YouTubeMusicService {
 
     final sorted = List<TrackSourceCandidate>.of(candidates)
       ..sort((a, b) => b.matchScore.compareTo(a.matchScore));
-    return sorted;
+    return sorted.take(limit).toList();
   }
 
   Future<List<TrackSourceCandidate>> _searchViaYouTubeMusicApi(
@@ -671,6 +693,8 @@ class YouTubeMusicService {
       final vid = t.youtubeVideoId;
       if (vid == null || vid.isEmpty) continue;
       if (t.durationSeconds > 0 && t.durationSeconds < 30) continue;
+      final isOfficial = t.artist.toLowerCase().contains('topic') ||
+          t.title.toLowerCase().contains('official');
       final score = _scoreCandidate(
         candidateTitle: t.title.toLowerCase(),
         candidateAuthor: t.artist.toLowerCase(),
@@ -678,7 +702,7 @@ class YouTubeMusicService {
         expectedTitle: expectedTitle?.toLowerCase() ?? query.toLowerCase(),
         expectedArtist: expectedArtist?.toLowerCase() ?? '',
         expectedDuration: expectedDurationSeconds,
-        isOfficial: true,
+        isOfficial: isOfficial,
       );
       candidates.add(
         TrackSourceCandidate(
@@ -687,11 +711,11 @@ class YouTubeMusicService {
           channelName: t.artist,
           durationSeconds: t.durationSeconds,
           thumbnailUrl: t.artworkUrl ?? 'https://i.ytimg.com/vi/$vid/hqdefault.jpg',
-          isOfficialAudio: true,
+          isOfficialAudio: isOfficial,
           matchScore: score,
         ),
       );
-      if (candidates.length >= limit) break;
+      if (candidates.length >= math.max(limit * 2, 16)) break;
     }
     return candidates;
   }
@@ -1048,13 +1072,21 @@ class YouTubeMusicService {
       }
     }
 
-    final combined = <ResolvedAudioStream>[
-      ...verifiedOpus,
-      ...verifiedAudio,
-      ...unverifiedAudio,
-      ...muxedCandidates,
-      ...blockedAudio,
-    ];
+    final combined = qualityTier == AudioQualityTier.high
+        ? <ResolvedAudioStream>[
+            ...verifiedOpus,
+            ...verifiedAudio,
+            ...unverifiedAudio,
+            ...muxedCandidates,
+            ...blockedAudio,
+          ]
+        : <ResolvedAudioStream>[
+            ...verifiedAudio,
+            ...verifiedOpus,
+            ...unverifiedAudio,
+            ...muxedCandidates,
+            ...blockedAudio,
+          ];
     if (combined.isEmpty) {
       // Clear visitorData so the next song starts with a fresh session token.
       invalidateVisitorData();
@@ -1076,14 +1108,17 @@ class YouTubeMusicService {
       req.headers.addAll(stream.headers);
       req.headers['Range'] = 'bytes=$probeOffset-$probeOffset';
       final res = await _httpClient.send(req).timeout(const Duration(seconds: 6));
-      if (res.statusCode == 206 || res.statusCode == 200) {
-        final sub = res.stream.listen((_) {});
-        await sub.cancel();
+      final contentType = (res.headers['content-type'] ?? '').toLowerCase();
+      final sub = res.stream.listen((_) {}, onError: (_) {}, cancelOnError: true);
+      await sub.cancel();
+      if ((res.statusCode == 206 || res.statusCode == 200) &&
+          !contentType.startsWith('text/html')) {
         return _StreamProbeResult.verified;
       }
-      final sub = res.stream.listen((_) {});
-      await sub.cancel();
-      if (res.statusCode == 403) {
+      if (res.statusCode == 403 ||
+          res.statusCode == 404 ||
+          res.statusCode == 410 ||
+          contentType.startsWith('text/html')) {
         return _StreamProbeResult.forbidden;
       }
       return _StreamProbeResult.unknown;
@@ -1213,21 +1248,27 @@ class YouTubeMusicService {
     if (stream.totalBytes <= 0) {
       Object? lastErr;
       for (var attempt = 0; attempt < 2; attempt++) {
+        var yieldedAny = false;
         try {
           final req = http.Request('GET', uri)..headers.addAll(stream.headers);
           final response =
               await _httpClient.send(req).timeout(const Duration(seconds: 30));
           if (response.statusCode != 200 && response.statusCode != 206) {
-            final sub = response.stream.listen((_) {});
+            final sub = response.stream
+                .listen((_) {}, onError: (_) {}, cancelOnError: true);
             await sub.cancel();
             throw StateError('Download failed (HTTP ${response.statusCode})');
           }
-          await for (final chunk in response.stream) {
+          await for (final chunk
+              in response.stream.timeout(const Duration(seconds: 25))) {
+            yieldedAny = true;
             yield chunk;
           }
           return;
         } catch (e) {
           lastErr = e;
+          // Do not restart from byte 0 if partial bytes were already emitted to caller.
+          if (yieldedAny) break;
           if (attempt == 0) {
             await Future<void>.delayed(const Duration(milliseconds: 600));
           }
@@ -1242,13 +1283,16 @@ class YouTubeMusicService {
       final end = (offset + activeChunkSize - 1) < stream.totalBytes
           ? (offset + activeChunkSize - 1)
           : (stream.totalBytes - 1);
+      final expectedLen = end - offset + 1;
 
       List<int>? chunkBytes;
       Object? lastErr;
+      var terminalStatus = false;
       for (var attempt = 0; attempt < 3; attempt++) {
         try {
-          // Alternate between query `range=` and HTTP `Range` header if the first attempt hits 403.
-          final useRangeHeader = preferRangeHeader || attempt >= 1;
+          // Alternate between HTTP `Range` header and query `range=` on retry if blocked.
+          final useRangeHeader =
+              attempt == 0 ? preferRangeHeader : !preferRangeHeader;
           final Uri requestUri;
           final Map<String, String> requestHeaders;
           if (useRangeHeader) {
@@ -1267,28 +1311,84 @@ class YouTubeMusicService {
             requestHeaders = stream.headers;
           }
 
-          final res = await _httpClient
-              .get(requestUri, headers: requestHeaders)
-              .timeout(const Duration(seconds: 25));
-          if (res.statusCode == 206 || (res.statusCode == 200 && offset == 0)) {
-            if (res.bodyBytes.isNotEmpty) {
-              chunkBytes = res.bodyBytes;
+          final req = http.Request('GET', requestUri)
+            ..headers.addAll(requestHeaders);
+          final res =
+              await _httpClient.send(req).timeout(const Duration(seconds: 25));
+          if (res.statusCode == 206) {
+            final cr = res.headers['content-range'];
+            if (cr != null && cr.isNotEmpty) {
+              final m = RegExp(r'bytes\s+(\d+)-(\d+)/(\d+|\*)',
+                      caseSensitive: false)
+                  .firstMatch(cr);
+              if (m != null) {
+                final crStart = int.tryParse(m.group(1)!) ?? -1;
+                if (crStart != offset) {
+                  final sub = res.stream
+                      .listen((_) {}, onError: (_) {}, cancelOnError: true);
+                  await sub.cancel();
+                  lastErr = StateError(
+                    'Mismatched Content-Range start ($crStart != $offset).',
+                  );
+                  continue;
+                }
+              }
+            }
+            final buf = <int>[];
+            await for (final c
+                in res.stream.timeout(const Duration(seconds: 25))) {
+              buf.addAll(c);
+              if (buf.length > expectedLen && offset + buf.length > stream.totalBytes) {
+                throw StateError('Chunk exceeded expected total stream length.');
+              }
+            }
+            if (buf.isNotEmpty) {
+              chunkBytes = buf;
               break;
             }
             lastErr = StateError('Empty audio chunk received.');
+          } else if (res.statusCode == 200 && offset == 0) {
+            // Stream directly instead of buffering full 200 OK body in RAM.
+            var fallbackReceived = 0;
+            await for (final chunk
+                in res.stream.timeout(const Duration(seconds: 25))) {
+              if (fallbackReceived + chunk.length > stream.totalBytes) {
+                throw StateError(
+                  'Response exceeded expected size (${fallbackReceived + chunk.length} / ${stream.totalBytes} bytes).',
+                );
+              }
+              fallbackReceived += chunk.length;
+              yield chunk;
+            }
+            if (fallbackReceived == stream.totalBytes) {
+              return;
+            }
+            if (fallbackReceived > 0) {
+              offset = fallbackReceived;
+              chunkBytes = const [];
+              break;
+            }
+            lastErr = StateError('Empty audio response received.');
           } else if (res.statusCode == 200 && offset > 0) {
+            final sub = res.stream
+                .listen((_) {}, onError: (_) {}, cancelOnError: true);
+            await sub.cancel();
             // Proxy/CDN ignored Range and returned the full file from byte 0; never corrupt the output.
             lastErr = StateError('Server ignored byte range at offset $offset.');
           } else if (res.statusCode == 416) {
-            // If we already reached totalBytes, finish cleanly; otherwise abort this stream.
-            if (offset >= stream.totalBytes) {
-              return;
-            }
+            final sub = res.stream
+                .listen((_) {}, onError: (_) {}, cancelOnError: true);
+            await sub.cancel();
             lastErr = StateError('Download range error (HTTP 416)');
+            terminalStatus = true;
             break;
           } else {
+            final sub = res.stream
+                .listen((_) {}, onError: (_) {}, cancelOnError: true);
+            await sub.cancel();
             lastErr = StateError('Download failed (HTTP ${res.statusCode})');
             if (res.statusCode == 404 || res.statusCode == 410) {
+              terminalStatus = true;
               break;
             }
           }
@@ -1309,14 +1409,24 @@ class YouTubeMusicService {
         }
       }
 
+      if (chunkBytes != null && chunkBytes.isEmpty) {
+        continue;
+      }
+
       if (chunkBytes == null || chunkBytes.isEmpty) {
-        if (offset == 0) {
+        if (offset == 0 && !terminalStatus) {
           final req = http.Request('GET', uri)..headers.addAll(stream.headers);
           final response =
               await _httpClient.send(req).timeout(const Duration(seconds: 30));
           if (response.statusCode == 200 || response.statusCode == 206) {
             var fallbackReceived = 0;
-            await for (final chunk in response.stream) {
+            await for (final chunk
+                in response.stream.timeout(const Duration(seconds: 25))) {
+              if (fallbackReceived + chunk.length > stream.totalBytes) {
+                throw StateError(
+                  'Response exceeded expected size (${fallbackReceived + chunk.length} / ${stream.totalBytes} bytes).',
+                );
+              }
               fallbackReceived += chunk.length;
               yield chunk;
             }
@@ -1327,7 +1437,8 @@ class YouTubeMusicService {
             }
             return;
           }
-          final sub = response.stream.listen((_) {});
+          final sub = response.stream
+              .listen((_) {}, onError: (_) {}, cancelOnError: true);
           await sub.cancel();
           lastErr = StateError('Download failed (HTTP ${response.statusCode})');
         }
@@ -1342,7 +1453,8 @@ class YouTubeMusicService {
   /// Fetches related "Up Next / Auto-Radio" tracks for infinite queue.
   Future<List<Track>> fetchRelatedTracks(String videoId, {int limit = 8}) async {
     final video = await _yt.videos.get(videoId).timeout(const Duration(seconds: 12));
-    final related = await _yt.videos.getRelatedVideos(video);
+    final related =
+        await _yt.videos.getRelatedVideos(video).timeout(const Duration(seconds: 12));
     if (related == null) return const [];
 
     return related
@@ -1372,7 +1484,16 @@ class YouTubeMusicService {
     final rawIdRegex =
         RegExp(r'^(?:VL)?((?:PL|OLAK|RD|UU|FL)[A-Za-z0-9_-]{8,})$');
 
-    if (!isYtUrl && !rawIdRegex.hasMatch(trimmed)) {
+    final uriCheck = Uri.tryParse(
+      isYtUrl && !lower.startsWith('http://') && !lower.startsWith('https://')
+          ? 'https://$trimmed'
+          : trimmed,
+    );
+    final host = uriCheck?.host.toLowerCase() ?? '';
+    final validYtHost = host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host == 'youtu.be';
+    if (!validYtHost && !rawIdRegex.hasMatch(trimmed)) {
       return null;
     }
 
@@ -1444,7 +1565,10 @@ class YouTubeMusicService {
         if (playlist.title.trim().isNotEmpty) {
           title = playlist.title.trim();
         }
-        await for (final v in _yt.playlists.getVideos(playlist.id).take(limit)) {
+        await for (final v in _yt.playlists
+            .getVideos(playlist.id)
+            .take(limit)
+            .timeout(const Duration(seconds: 25))) {
           tracks.add(
             Track(
               id: 'yt_${v.id.value}',
@@ -1800,7 +1924,16 @@ class YouTubeMusicService {
 
     var artist = colText(1).replaceAll(' - Topic', '').trim();
     if (artist.contains(' • ')) {
-      artist = artist.split(' • ').first.trim();
+      final parts = artist
+          .split(' • ')
+          .map((p) => p.trim())
+          .where((p) => p.isNotEmpty)
+          .toList();
+      final mediaTypes = {'song', 'video', 'episode', 'single', 'album'};
+      artist = parts.firstWhere(
+        (p) => !mediaTypes.contains(p.toLowerCase()),
+        orElse: () => parts.first,
+      );
     }
     if (artist.isEmpty) artist = 'YouTube Music';
 
@@ -2123,7 +2256,7 @@ class YouTubeMusicService {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return 0;
     final parts = trimmed.split(':').map(int.tryParse).toList();
-    if (parts.any((p) => p == null)) return 0;
+    if (parts.any((p) => p == null || p < 0)) return 0;
     if (parts.length == 2) {
       return parts[0]! * 60 + parts[1]!;
     }
@@ -2218,7 +2351,9 @@ class YouTubeMusicService {
     'cover': 40,
     'tribute': 40,
     'sped up': 40,
+    'sped-up': 40,
     'speed up': 40,
+    'speed-up': 40,
     'nightcore': 40,
     'slowed': 40,
     'reverb': 30,
@@ -2293,8 +2428,9 @@ class YouTubeMusicService {
     if (normExpArtists.isNotEmpty) {
       var matched = 0;
       for (final a in normExpArtists) {
-        if (normCandAuthor.contains(a) ||
-            candidateTitle.toLowerCase().contains(a) ||
+        final pattern = RegExp(r'(?:^|\b)' + RegExp.escape(a) + r'(?:\b|$)');
+        if (pattern.hasMatch(normCandAuthor) ||
+            pattern.hasMatch(candidateTitle.toLowerCase()) ||
             _tokenDiceSimilarity(normCandAuthor, a) >= 0.85) {
           matched++;
         }
@@ -2302,15 +2438,15 @@ class YouTubeMusicService {
       artistSim = matched / normExpArtists.length;
     }
 
-    var durationScore = 10.0;
+    var durationScore = 4.0;
     if (expectedDuration > 0 && candidateDuration > 0) {
       final diff = (expectedDuration - candidateDuration).abs();
       durationScore = 25.0 * math.exp(-math.pow(diff / 12.0, 2));
-      if (diff > 45) durationScore -= 30.0;
+      if (diff > 35) durationScore -= 30.0;
     }
 
     var penalty = 0;
-    final lowCand = candidateTitle.toLowerCase();
+    final lowCand = '$candidateTitle $candidateAuthor'.toLowerCase();
     final lowExp = expectedTitle.toLowerCase();
     _markerPenalties.forEach((marker, cost) {
       final inCand = RegExp(r'(?:^|\b)' + RegExp.escape(marker) + r'(?:\b|$)')
@@ -2329,9 +2465,14 @@ class YouTubeMusicService {
   }
 
   void dispose() {
-    _yt.close();
-    if (_ownsHttpClient) {
+    if (_ownsYt) {
+      _yt.close();
+    }
+    if (_ownsWrapperClient) {
       _httpClient.close();
+    }
+    if (_ownsInnerWhenYtProvided) {
+      _rawInnerClient.close();
     }
   }
 }
@@ -2339,13 +2480,16 @@ class YouTubeMusicService {
 /// Converts GoogleVideo `HEAD` probes into 1-byte `GET` range requests so `youtube_explode_dart`'s
 /// manifest validation does not trigger HTTP 403 retry loops and timeouts.
 class _YouTubeStreamFixHttpClient extends http.BaseClient {
-  _YouTubeStreamFixHttpClient(this._inner);
+  _YouTubeStreamFixHttpClient(this._inner, {this.closeInnerOnClose = true});
 
   final http.Client _inner;
+  final bool closeInnerOnClose;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    final isGoogleVideo = request.url.host.endsWith('googlevideo.com');
+    final host = request.url.host.toLowerCase();
+    final isGoogleVideo =
+        host == 'googlevideo.com' || host.endsWith('.googlevideo.com');
     if (request.method.toUpperCase() == 'HEAD' && isGoogleVideo) {
       final hasRangeQuery = request.url.queryParameters.containsKey('range');
       final probeUri = hasRangeQuery
@@ -2361,15 +2505,14 @@ class _YouTubeStreamFixHttpClient extends http.BaseClient {
       rangeReq.headers.addAll(request.headers);
       if (!hasRangeQuery) {
         rangeReq.headers['Range'] = 'bytes=0-0';
+      } else {
+        rangeReq.headers.remove('Range');
+        rangeReq.headers.remove('range');
       }
 
-      final res = await _inner.send(rangeReq);
-      if (res.statusCode == 206) {
-        await res.stream.drain<void>();
-      } else {
-        final sub = res.stream.listen((_) {});
-        await sub.cancel();
-      }
+      final res = await _inner.send(rangeReq).timeout(const Duration(seconds: 10));
+      final sub = res.stream.listen((_) {}, onError: (_) {}, cancelOnError: true);
+      await sub.cancel();
 
       final outHeaders = Map<String, String>.from(res.headers);
       final contentRange = outHeaders['content-range'];
@@ -2383,9 +2526,7 @@ class _YouTubeStreamFixHttpClient extends http.BaseClient {
         }
       }
 
-      final status = (res.statusCode == 206 || res.statusCode == 403)
-          ? 200
-          : res.statusCode;
+      final status = res.statusCode == 206 ? 200 : res.statusCode;
       if (res.statusCode == 403) {
         outHeaders['x-offbeat-probe-status'] = '403';
       }
@@ -2405,7 +2546,9 @@ class _YouTubeStreamFixHttpClient extends http.BaseClient {
 
   @override
   void close() {
-    _inner.close();
+    if (closeInnerOnClose) {
+      _inner.close();
+    }
     super.close();
   }
 }

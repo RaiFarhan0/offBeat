@@ -8,14 +8,20 @@ http.Client createOffbeatHttpClient() {
   return _WebCorsProxyClient();
 }
 
+bool _isSameOrigin(Uri target, Uri base) {
+  return target.scheme == base.scheme &&
+      target.host == base.host &&
+      target.port == base.port;
+}
+
 /// Rewrites an external audio stream URL to stream cleanly via `/proxy` on Web.
 String rewriteWebAudioUrl(String streamUrl, Map<String, String> headers) {
   if (!kIsWeb) return streamUrl;
   final uri = Uri.tryParse(streamUrl);
-  if (uri == null || !uri.isScheme('http') && !uri.isScheme('https')) {
+  if (uri == null || (!uri.isScheme('http') && !uri.isScheme('https'))) {
     return streamUrl;
   }
-  if (uri.host == Uri.base.host) return streamUrl;
+  if (_isSameOrigin(uri, Uri.base)) return streamUrl;
   final ua = headers['User-Agent'] ?? headers['user-agent'];
   return Uri.base.resolve('/proxy').replace(
     queryParameters: {
@@ -34,8 +40,7 @@ class _WebCorsProxyClient extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final target = request.url;
     final needsProxy = (target.isScheme('http') || target.isScheme('https')) &&
-        target.host != Uri.base.host &&
-        target.path != '/proxy';
+        !_isSameOrigin(target, Uri.base);
 
     if (!needsProxy) {
       return _inner.send(request);
@@ -45,12 +50,15 @@ class _WebCorsProxyClient extends http.BaseClient {
       queryParameters: {'url': target.toString()},
     );
 
-    final forwarded = http.Request(request.method, proxiedUri);
+    final forwarded = http.Request(request.method, proxiedUri)
+      ..followRedirects = request.followRedirects
+      ..maxRedirects = request.maxRedirects
+      ..persistentConnection = request.persistentConnection;
     request.headers.forEach((k, v) {
       final lower = k.toLowerCase();
       if (lower == 'user-agent') {
         forwarded.headers['X-Offbeat-UA'] = v;
-      } else if (lower != 'host' && lower != 'origin' && lower != 'referer') {
+      } else if (lower != 'host') {
         forwarded.headers[k] = v;
       }
     });

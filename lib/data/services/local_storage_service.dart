@@ -44,6 +44,7 @@ class LocalStorageService {
   static const _kSpotifyLikedTracks = 'offbeat_spotify_liked_tracks';
   static const _kSpotifyFolders = 'offbeat_spotify_folders';
   static const _kSpotifySavedAlbums = 'offbeat_spotify_saved_albums';
+  static const _kSpotifyAlbumCache = 'offbeat_spotify_album_cache';
   static const _kSpotifyFollowedArtists = 'offbeat_spotify_followed_artists';
   static const _kSpeedDialPins = 'offbeat_speed_dial_pins';
   static const _kPlaylistSorts = 'offbeat_playlist_sorts';
@@ -61,15 +62,33 @@ class LocalStorageService {
   static const _kSmartPlaylists = 'offbeat_smart_playlists';
 
   SharedPreferences? _cachedPrefs;
+  final Map<String, int> _writeSeq = <String, int>{};
 
   Future<SharedPreferences> get _prefs async =>
       _cachedPrefs ??= await SharedPreferences.getInstance();
+
+  int _nextWriteSeq(String key) {
+    final next = (_writeSeq[key] ?? 0) + 1;
+    _writeSeq[key] = next;
+    return next;
+  }
 
   Future<String> _encodeMaybeInBackground(Object value, {required int itemCount}) {
     if (!kIsWeb && itemCount >= 40) {
       return compute(_encodeJsonPayload, value);
     }
     return Future<String>.value(jsonEncode(value));
+  }
+
+  Future<void> _setStringSerialized(
+    String key,
+    Object value, {
+    int itemCount = 0,
+  }) async {
+    final seq = _nextWriteSeq(key);
+    final encoded = await _encodeMaybeInBackground(value, itemCount: itemCount);
+    if (_writeSeq[key] != seq) return;
+    await (await _prefs).setString(key, encoded);
   }
 
   Future<bool> isOnboardingDone() async =>
@@ -81,23 +100,31 @@ class LocalStorageService {
   Future<List<OffbeatPlaylist>> loadPlaylists() async {
     final raw = (await _prefs).getString(_kPlaylists);
     if (raw == null || raw.isEmpty) return <OffbeatPlaylist>[];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .whereType<Map<String, dynamic>>()
-        .map(OffbeatPlaylist.fromJson)
-        .toList();
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <OffbeatPlaylist>[];
+      return decoded
+          .whereType<Map>()
+          .map((m) => OffbeatPlaylist.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (_) {
+      return <OffbeatPlaylist>[];
+    }
   }
 
   Future<void> savePlaylists(List<OffbeatPlaylist> playlists) async {
     final rawList = playlists.map((p) => p.toJson()).toList(growable: false);
     final totalTracks = playlists.fold<int>(0, (sum, p) => sum + p.tracks.length);
-    final encoded = await _encodeMaybeInBackground(rawList, itemCount: totalTracks);
-    await (await _prefs).setString(_kPlaylists, encoded);
+    await _setStringSerialized(_kPlaylists, rawList, itemCount: totalTracks);
   }
 
   Future<Set<String>> loadLikedIds() async {
-    final list = (await _prefs).getStringList(_kLikedIds) ?? const [];
-    return list.toSet();
+    try {
+      final list = (await _prefs).getStringList(_kLikedIds) ?? const [];
+      return list.toSet();
+    } catch (_) {
+      return <String>{};
+    }
   }
 
   Future<void> saveLikedIds(Set<String> ids) async {
@@ -119,8 +146,13 @@ class LocalStorageService {
   Future<Map<String, String>> loadRematchedSources() async {
     final raw = (await _prefs).getString(_kRematchedSources);
     if (raw == null || raw.isEmpty) return {};
-    final map = jsonDecode(raw) as Map<String, dynamic>;
-    return map.map((k, v) => MapEntry(k, v.toString()));
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
+    } catch (_) {
+      return {};
+    }
   }
 
   Future<void> saveRematchedSources(Map<String, String> mapping) async {
@@ -130,7 +162,13 @@ class LocalStorageService {
   Future<SyncDeviceState> loadSyncState() async {
     final raw = (await _prefs).getString(_kSyncState);
     if (raw == null || raw.isEmpty) return const SyncDeviceState();
-    return SyncDeviceState.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const SyncDeviceState();
+      return SyncDeviceState.fromJson(Map<String, dynamic>.from(decoded));
+    } catch (_) {
+      return const SyncDeviceState();
+    }
   }
 
   Future<void> saveSyncState(SyncDeviceState state) async {
@@ -234,11 +272,25 @@ class LocalStorageService {
         'hourBuckets': <String, int>{},
       };
     }
-    return Map<String, dynamic>.from(jsonDecode(raw) as Map<String, dynamic>);
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return {
+      'totalSeconds': 0,
+      'totalPlays': 0,
+      'artistCounts': <String, int>{},
+      'trackCounts': <String, dynamic>{},
+      'hourBuckets': <String, int>{},
+    };
   }
 
   Future<void> savePlayStats(Map<String, dynamic> stats) async {
-    await (await _prefs).setString(_kPlayStats, jsonEncode(stats));
+    final trackCount =
+        (stats['trackCounts'] is Map) ? (stats['trackCounts'] as Map).length : 0;
+    await _setStringSerialized(_kPlayStats, stats, itemCount: trackCount);
   }
 
   Future<({String apiKey, String apiSecret, String sessionKey, String username})>
@@ -247,13 +299,23 @@ class LocalStorageService {
     if (raw == null || raw.isEmpty) {
       return (apiKey: '', apiSecret: '', sessionKey: '', username: '');
     }
-    final map = jsonDecode(raw) as Map<String, dynamic>;
-    return (
-      apiKey: map['apiKey'] as String? ?? '',
-      apiSecret: map['apiSecret'] as String? ?? '',
-      sessionKey: map['sessionKey'] as String? ?? '',
-      username: map['username'] as String? ?? '',
-    );
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        return (apiKey: '', apiSecret: '', sessionKey: '', username: '');
+      }
+      return (
+        apiKey: decoded['apiKey'] is String ? decoded['apiKey'] as String : '',
+        apiSecret:
+            decoded['apiSecret'] is String ? decoded['apiSecret'] as String : '',
+        sessionKey:
+            decoded['sessionKey'] is String ? decoded['sessionKey'] as String : '',
+        username:
+            decoded['username'] is String ? decoded['username'] as String : '',
+      );
+    } catch (_) {
+      return (apiKey: '', apiSecret: '', sessionKey: '', username: '');
+    }
   }
 
   Future<void> saveLastFmConfig({
@@ -330,6 +392,30 @@ class LocalStorageService {
 
   Future<void> saveSpotifySavedAlbums(List<SpotifyHomeCardItem> albums) =>
       _saveCardList(_kSpotifySavedAlbums, albums);
+
+  Future<Map<String, Map<String, dynamic>>> loadSpotifyAlbumCache() async {
+    final raw = (await _prefs).getString(_kSpotifyAlbumCache);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      final out = <String, Map<String, dynamic>>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is Map) {
+          out[entry.key.toString()] = Map<String, dynamic>.from(entry.value as Map);
+        }
+      }
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveSpotifyAlbumCache(
+    Map<String, Map<String, dynamic>> cache,
+  ) async {
+    await _setStringSerialized(_kSpotifyAlbumCache, cache, itemCount: cache.length);
+  }
 
   Future<List<SpotifyHomeCardItem>> loadSpotifyFollowedArtists() =>
       _loadCardList(_kSpotifyFollowedArtists);
@@ -460,6 +546,7 @@ class LocalStorageService {
   ) async {
     final p = await _prefs;
     if (queue.isEmpty || currentIndex < 0 || currentIndex >= queue.length) {
+      _nextWriteSeq(_kSavedQueue);
       await p.remove(_kSavedQueue);
       await p.remove(_kSavedIndex);
       await p.remove(_kSavedPositionMs);
@@ -467,8 +554,10 @@ class LocalStorageService {
       await p.setString(_kSavedRepeat, repeat.name);
       return;
     }
+    final seq = _nextWriteSeq(_kSavedQueue);
     final rawQueue = queue.map((t) => t.toJson()).toList(growable: false);
     final encoded = await _encodeMaybeInBackground(rawQueue, itemCount: rawQueue.length);
+    if (_writeSeq[_kSavedQueue] != seq) return;
     await p.setString(_kSavedQueue, encoded);
     await p.setInt(_kSavedIndex, currentIndex);
     await p.setInt(_kSavedPositionMs, positionMs < 0 ? 0 : positionMs);
@@ -531,28 +620,36 @@ class LocalStorageService {
     }
   }
 
-  /// Serializes the entire user library and Spotify session state for 1-click JSON backup or transfer.
-  Future<String> exportLibraryJson() async {
+  /// Serializes the user library for 1-click JSON backup or transfer.
+  /// Excludes plaintext Spotify session cookies by default unless [includeSpotifySession] is true.
+  Future<String> exportLibraryJson({bool includeSpotifySession = false}) async {
     final playlists = await loadPlaylists();
     final likedIds = await loadLikedIds();
     final rematches = await loadRematchedSources();
     final recent = await loadRecentTracks();
-    final spotifySession = await loadSpotifyWebSession();
+    final spotifySession =
+        includeSpotifySession ? await loadSpotifyWebSession() : null;
     final spotifyLiked = await loadSpotifyLikedTracks();
     final spotifyFolders = await loadSpotifyFolders();
     final spotifySavedAlbums = await loadSpotifySavedAlbums();
     final spotifyFollowedArtists = await loadSpotifyFollowedArtists();
     final speedDialPins = await loadSpeedDialPins();
     final playlistSorts = await loadPlaylistSorts();
+    final smartPlaylists = await loadSmartPlaylists();
+    final playStats = await loadPlayStats();
+    final pendingSpotifyLikes = await loadPendingSpotifyLikes();
+    final autoDownloadLiked = await loadAutoDownloadLiked();
     return const JsonEncoder.withIndent('  ').convert({
       'app': 'Offbeat',
-      'version': 2,
+      'version': 3,
       'exportedAt': DateTime.now().toIso8601String(),
       'playlists': playlists.map((p) => p.toJson()).toList(),
       'likedIds': likedIds.toList(),
       'rematchedSources': rematches,
       'recentTracks': recent.map((t) => t.toJson()).toList(),
-      if (spotifySession != null && spotifySession.hasSession)
+      if (includeSpotifySession &&
+          spotifySession != null &&
+          spotifySession.hasSession)
         'spotifySession': spotifySession.toJson(),
       if (spotifyLiked.isNotEmpty)
         'spotifyLikedTracks': spotifyLiked.map((t) => t.toJson()).toList(),
@@ -566,6 +663,12 @@ class LocalStorageService {
       if (speedDialPins.isNotEmpty)
         'speedDialPins': speedDialPins.map((p) => p.toJson()).toList(),
       if (playlistSorts.isNotEmpty) 'playlistSorts': playlistSorts,
+      if (smartPlaylists.isNotEmpty)
+        'smartPlaylists': smartPlaylists.map((s) => s.toJson()).toList(),
+      'playStats': playStats,
+      if (pendingSpotifyLikes.isNotEmpty)
+        'pendingSpotifyLikes': pendingSpotifyLikes,
+      'autoDownloadLiked': autoDownloadLiked,
     });
   }
 
@@ -582,15 +685,39 @@ class LocalStorageService {
     List<SpotifyHomeCardItem> spotifyFollowedArtists,
     List<SpotifyHomeCardItem> speedDialPins,
     Map<String, String> playlistSorts,
+    List<SmartPlaylist> smartPlaylists,
+    Map<String, dynamic>? playStats,
+    Map<String, bool> pendingSpotifyLikes,
+    bool? autoDownloadLiked,
   })> parseBackupJson(String raw) async {
-    final decoded = jsonDecode(raw) as Map<String, dynamic>;
-    final playlists = ((decoded['playlists'] as List?) ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(OffbeatPlaylist.fromJson)
-        .toList();
-    final likedIds = ((decoded['likedIds'] as List?) ?? const [])
-        .map((e) => e.toString())
-        .toSet();
+    final decodedRoot = jsonDecode(raw);
+    if (decodedRoot is! Map) {
+      throw const FormatException('Backup JSON must be an object.');
+    }
+    final decoded = Map<String, dynamic>.from(decodedRoot);
+
+    List<T> parseObjList<T>(
+      String key,
+      T Function(Map<String, dynamic>) fromJson,
+    ) {
+      final rawList = decoded[key];
+      if (rawList is! List) return <T>[];
+      final out = <T>[];
+      for (final item in rawList) {
+        if (item is Map) {
+          try {
+            out.add(fromJson(Map<String, dynamic>.from(item)));
+          } catch (_) {}
+        }
+      }
+      return out;
+    }
+
+    final playlists = parseObjList('playlists', OffbeatPlaylist.fromJson);
+    final rawLiked = decoded['likedIds'];
+    final likedIds = rawLiked is List
+        ? rawLiked.whereType<String>().toSet()
+        : <String>{};
     final rematches = <String, String>{};
     final rawRematches = decoded['rematchedSources'];
     if (rawRematches is Map) {
@@ -598,16 +725,14 @@ class LocalStorageService {
         rematches[entry.key.toString()] = entry.value.toString();
       }
     }
-    final recent = ((decoded['recentTracks'] as List?) ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(Track.fromJson)
-        .toList();
+    final recent = parseObjList('recentTracks', Track.fromJson);
 
     SpotifyWebSession? spotifySession;
     final rawSession = decoded['spotifySession'];
-    if (rawSession is Map<String, dynamic>) {
+    if (rawSession is Map) {
       try {
-        final parsedSession = SpotifyWebSession.fromJson(rawSession);
+        final parsedSession =
+            SpotifyWebSession.fromJson(Map<String, dynamic>.from(rawSession));
         if (parsedSession.hasSession) {
           spotifySession = parsedSession;
         }
@@ -616,29 +741,15 @@ class LocalStorageService {
       }
     }
 
-    final spotifyLikedTracks =
-        ((decoded['spotifyLikedTracks'] as List?) ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(Track.fromJson)
-            .toList();
-    final spotifyFolders = ((decoded['spotifyFolders'] as List?) ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(SpotifyPlaylistFolder.fromJson)
-        .toList();
+    final spotifyLikedTracks = parseObjList('spotifyLikedTracks', Track.fromJson);
+    final spotifyFolders =
+        parseObjList('spotifyFolders', SpotifyPlaylistFolder.fromJson);
     final spotifySavedAlbums =
-        ((decoded['spotifySavedAlbums'] as List?) ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(SpotifyHomeCardItem.fromJson)
-            .toList();
+        parseObjList('spotifySavedAlbums', SpotifyHomeCardItem.fromJson);
     final spotifyFollowedArtists =
-        ((decoded['spotifyFollowedArtists'] as List?) ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(SpotifyHomeCardItem.fromJson)
-            .toList();
-    final speedDialPins = ((decoded['speedDialPins'] as List?) ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(SpotifyHomeCardItem.fromJson)
-        .toList();
+        parseObjList('spotifyFollowedArtists', SpotifyHomeCardItem.fromJson);
+    final speedDialPins =
+        parseObjList('speedDialPins', SpotifyHomeCardItem.fromJson);
     final playlistSorts = <String, String>{};
     final rawSorts = decoded['playlistSorts'];
     if (rawSorts is Map) {
@@ -646,6 +757,20 @@ class LocalStorageService {
         playlistSorts[entry.key.toString()] = entry.value.toString();
       }
     }
+    final smartPlaylists = parseObjList('smartPlaylists', SmartPlaylist.fromJson);
+    final rawStats = decoded['playStats'];
+    final playStats =
+        rawStats is Map ? Map<String, dynamic>.from(rawStats) : null;
+    final pendingSpotifyLikes = <String, bool>{};
+    final rawPendingLikes = decoded['pendingSpotifyLikes'];
+    if (rawPendingLikes is Map) {
+      for (final entry in rawPendingLikes.entries) {
+        pendingSpotifyLikes[entry.key.toString()] = entry.value == true;
+      }
+    }
+    final autoDownloadLiked = decoded['autoDownloadLiked'] is bool
+        ? decoded['autoDownloadLiked'] as bool
+        : null;
 
     return (
       playlists: playlists,
@@ -659,22 +784,30 @@ class LocalStorageService {
       spotifyFollowedArtists: spotifyFollowedArtists,
       speedDialPins: speedDialPins,
       playlistSorts: playlistSorts,
+      smartPlaylists: smartPlaylists,
+      playStats: playStats,
+      pendingSpotifyLikes: pendingSpotifyLikes,
+      autoDownloadLiked: autoDownloadLiked,
     );
   }
 
   Future<List<Track>> _loadTrackList(String key) async {
     final raw = (await _prefs).getString(key);
     if (raw == null || raw.isEmpty) return <Track>[];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .whereType<Map<String, dynamic>>()
-        .map(Track.fromJson)
-        .toList();
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <Track>[];
+      return decoded
+          .whereType<Map>()
+          .map((m) => Track.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (_) {
+      return <Track>[];
+    }
   }
 
   Future<void> _saveTrackList(String key, List<Track> tracks) async {
     final rawList = tracks.map((t) => t.toJson()).toList(growable: false);
-    final encoded = await _encodeMaybeInBackground(rawList, itemCount: rawList.length);
-    await (await _prefs).setString(key, encoded);
+    await _setStringSerialized(key, rawList, itemCount: rawList.length);
   }
 }
